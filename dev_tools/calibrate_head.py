@@ -10,16 +10,21 @@ from pathlib import Path
 import numpy as np
 
 def main():
+    print('[calibration] importing USD', flush=True)
     from pxr import Usd, UsdGeom
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--asset", type=Path, default=Path("../RCareWorld-2.0/assets/robots/stretch_4/stretch_4.usd"))
     p.add_argument("--output", type=Path, default=Path("/output/dev_calibration/head_camera.json"))
     args = p.parse_args()
+    print(f'[calibration] asset={args.asset.resolve()} exists={args.asset.is_file()}', flush=True)
+    if not args.asset.is_file():
+        raise FileNotFoundError(args.asset.resolve())
     stage = Usd.Stage.Open(str(args.asset.resolve()))
+    print('[calibration] stage opened', flush=True)
     if not stage:
         raise RuntimeError("Could not open robot asset")
     def find(name):
-        matches = [x for x in stage.Traverse() if x.GetName() == name]
+        matches = [x for x in Usd.PrimRange.Stage(stage, Usd.TraverseInstanceProxies()) if x.GetName() == name]
         if len(matches) != 1:
             raise RuntimeError(f"Expected one {name}, found {len(matches)}")
         return matches[0]
@@ -27,6 +32,7 @@ def main():
     base = np.asarray(cache.GetLocalToWorldTransform(find("base_footprint")),dtype=float).T
     head = np.asarray(cache.GetLocalToWorldTransform(find("camera_center_link")),dtype=float).T
     relative = np.linalg.inv(base) @ head
+    print(f'[calibration] mount transform: {relative.tolist()}', flush=True)
     # Public config: head optical +Z = mount +X, image up = mount -Z.
     # Optical +X = image right = mount +Y, optical +Y = mount +Z.
     mount_from_optical = np.eye(4)
@@ -48,7 +54,20 @@ def main():
 if __name__ == "__main__":
     from isaacsim import SimulationApp
     app = SimulationApp({"headless": True})
+    import traceback
+    import sys
     try:
         main()
+    except BaseException:
+        detail = traceback.format_exc()
+        print(detail, file=sys.stderr, flush=True)
+        try:
+            log = Path('/output/dev_calibration/error.txt')
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(detail)
+        finally:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        raise
     finally:
         app.close()
