@@ -11,7 +11,7 @@ import numpy as np
 
 def main():
     print('[calibration] importing USD', flush=True)
-    from pxr import Usd, UsdGeom
+    from pxr import Usd, UsdGeom, UsdPhysics
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--asset", type=Path, default=Path("../RCareWorld-2.0/assets/robots/stretch_4/stretch_4.usd"))
     p.add_argument("--output", type=Path, default=Path("/output/dev_calibration/head_camera.json"))
@@ -25,9 +25,14 @@ def main():
         raise RuntimeError("Could not open robot asset")
     def find(name):
         matches = [x for x in Usd.PrimRange.Stage(stage, Usd.TraverseInstanceProxies()) if x.GetName() == name]
-        if len(matches) != 1:
-            raise RuntimeError(f"Expected one {name}, found {len(matches)}")
-        return matches[0]
+        for prim in matches:
+            print(f"[calibration] candidate {prim.GetPath()} type={prim.GetTypeName()} rigid={prim.HasAPI(UsdPhysics.RigidBodyAPI)}", flush=True)
+        rigid = [prim for prim in matches if prim.HasAPI(UsdPhysics.RigidBodyAPI)]
+        if len(rigid) == 1:
+            return rigid[0]
+        if len(matches) == 1 and matches[0].IsA(UsdGeom.Xformable):
+            return matches[0]
+        raise RuntimeError(f"Ambiguous {name}: {len(matches)} candidates, {len(rigid)} rigid bodies; inspect candidate paths above")
     cache = UsdGeom.XformCache(Usd.TimeCode.Default())
     base = np.asarray(cache.GetLocalToWorldTransform(find("base_footprint")),dtype=float).T
     head = np.asarray(cache.GetLocalToWorldTransform(find("camera_center_link")),dtype=float).T
