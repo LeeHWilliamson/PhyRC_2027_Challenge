@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Local stage experiments only. Never submit this harness or checkpoint slots.
+
+One Isaac process per invocation, one input slot per process. Repeat resets
+reuse that process. Controllers receive only public observations and user
+parameters; private slot data and simulator info never enter the controller.
+"""
+import argparse
+import hashlib
+import importlib.util
+import itertools
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+import traceback
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src/PhyRC_Sim"))
+sys.path.insert(0, str(ROOT / "participant"))
+NEUTRAL = np.zeros((2, 9), dtype=np.float32)
+
+
+def write_json(path, data):
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
+    temp.replace(path)
+
+
+def snapshot(folder, label, obs):
+    np.savez_compressed(folder / (label + ".npz"), **obs)
+    if "rgb" in obs:
+        for i, rgb in enumerate(obs["rgb"]):
+            h, w = rgb.shape[:2]
+            with (folder / f"{label}_cam{i}.ppm").open("wb") as f:
+                f.write(f"P6\n{w} {h}\n255\n".encode())
+                f.write(np.ascontiguousarray(rgb, dtype=np.uint8).tobytes())
+
+
+def state_summary(obs):
+    return {k: np.asarray(v).tolist() for k,v in obs.items()
+            if k not in ("rgb", "depth", "depth_valid")}
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def repo_revision():
+    try:
+        return subprocess.check_output(
+            ["git", "-c", f"safe.directory={ROOT}", "-C", str(ROOT),
+             "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def configurations(params, grid):
+    if not isinstance(params, dict) or not isinstance(grid, dict):
+        raise ValueError("params and grid must be JSON objects")
+    for k, values in grid.items():
+        if not isinstance(values, list) or not values:
+            raise ValueError(f"Grid {k} must be a nonempty list")
+    for values in itertools.product(*grid.values()):
+        yield {**params, **dict(zip(grid.keys(), values))}
+
+
+def load_controller(path):
+    sys.path.insert(0, str(path.parent))
+    spec = importlib.util.spec_from_file_location("local_stage_controller", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def save_slot(env, folder):
+    # Only the official simulator serializer touches private state. It is
+    # solely for a subsequent local reset, never read by a controller.
+    previous = env.M.STATE_DIR
+    try:
+        env.M.STATE_DIR = str(folder)
+        return bool(env.M.save_state_slot("stage", env.cloths, env.rigs))
+    finally:
+        env.M.STATE_DIR = previous
+
+
+def trial(env, module, params, args, folder, index):
+    folder.mkdir(exist_ok=False)
+    started = time.perf_counter()
+    report = {"trial": index, "params": params, "status": "running",
+              "controller_sha256": sha(args.controller),
+              "slot_sha256": sha(args.slot), "source_commit": repo_revision(),
+              "slot": str(args.slot), "controller": str(args.controller)}
+    write_json(folder / "report.json", report)
+    obs = None
+    try:
+        obs, _ = env.reset(seed=0)
+        snapshot(folder, "initial", obs)
+        controller = module.make_controller(dict(params))
+        if hasattr(controller, "reset"):
+            controller.reset()
+        initial_t = float(obs["simulation_time_s"])
+        trace = (folder / "trace.jsonl").open("w", buffering=1)
+        steps = 0
+        try:
+            while True:
+                status = controller.status(obs)
+                if status not in ("running", "success", "failure"):
+                    raise ValueError(f"Unknown controller status {status!r}")
+                if steps % args.log_every == 0 or status != "running":
+                    row = {"step": steps, "status": status,
+                           "elapsed_sim_s": float(obs["simulation_time_s"]) - initial_t,
+                           "state": state_summary(obs)}
+                    if hasattr(controller, "diagnostics"):
+                        row["diagnostics"] = controller.diagnostics(obs)
+                    trace.write(json.dumps(row, allow_nan=False) + "\n")
+                if status != "running":
+                    report["status"] = status
+                    break
+                if steps >= args.steps:
+                    report["status"] = "timeout"
+                    break
+                action = np.asarray(controller(obs), dtype=np.float32)
+                if action.shape != (2,9) or not np.isfinite(action).all() or np.any(np.abs(action)>1):
+                    raise ValueError("Invalid action: expected finite (2,9) within [-1,1]")
+                obs, _, terminated, truncated, _ = env.step(action)
+                steps += 1
+                if terminated or truncated:
+                    report["status"] = "environment_ended"
+                    break
+            report["steps"] = steps
+            report["elapsed_sim_s"] = float(obs["simulation_time_s"]) - initial_t
+        finally:
+            trace.close()
+        snapshot(folder, "final", obs)
+        if report["status"] == "success" and args.save_success:
+            for _ in range(args.settle_steps):
+                obs, _, terminated, truncated, _ = env.step(NEUTRAL)
+                if terminated or truncated:
+                    raise RuntimeError("Environment ended during checkpoint settling")
+            snapshot(folder, "settled", obs)
+            settled_status = controller.status(obs)
+            speeds = np.linalg.norm(obs["base_twist_world"][:,:3], axis=1)
+            report["settled_status"] = settled_status
+            report["base_speed_m_s"] = speeds.tolist()
+            report["checkpoint_saved"] = False
+            if settled_status == "success" and float(speeds.max()) <= 0.05:
+                report["checkpoint_saved"] = save_slot(env, folder)
+        if hasattr(controller, "diagnostics"):
+            report["diagnostics"] = controller.diagnostics(obs)
+    except Exception as exc:
+        report["status"] = "error"
+        report["error"] = repr(exc)
+        (folder / "error.txt").write_text(traceback.format_exc())
+    finally:
+        report["wall_s"] = time.perf_counter() - started
+        write_json(folder / "report.json", report)
+        print("[experiment]", json.dumps(report, allow_nan=False), flush=True)
+    return report
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--slot", type=Path, required=True)
+    p.add_argument("--controller", type=Path, required=True)
+    p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--steps", type=int, default=200)
+    p.add_argument("--repeats", type=int, default=1)
+    p.add_argument("--params", default="{}")
+    p.add_argument("--grid", default="{}")
+    p.add_argument("--log-every", type=int, default=10)
+    p.add_argument("--save-success", action="store_true")
+    p.add_argument("--settle-steps", type=int, default=20)
+    args = p.parse_args()
+    if min(args.steps, args.repeats, args.log_every) < 1 or args.settle_steps < 0:
+        p.error("Positive steps, repeats and log-every required; settle-steps >= 0")
+    args.slot = args.slot.resolve()
+    args.controller = args.controller.resolve()
+    if not args.slot.is_file() or not args.controller.is_file():
+        p.error("Slot or controller does not exist")
+    configs = list(configurations(json.loads(args.params), json.loads(args.grid)))
+    args.output.mkdir(parents=True, exist_ok=False)
+    from Policy.environment import DressingEnv
+    env = DressingEnv(initial_slot=args.slot,
+                      max_episode_steps=args.steps + args.settle_steps + 10)
+    reports = []
+    try:
+        module = load_controller(args.controller)
+        for params in configs:
+            for _ in range(args.repeats):
+                i = len(reports)
+                report = trial(env, module, params, args, args.output / f"trial_{i:04d}", i)
+                reports.append(report)
+                counts = {s: sum(r["status"] == s for r in reports)
+                          for s in ("success","failure","timeout","environment_ended","error")}
+                write_json(args.output / "summary.json", {"counts": counts, "trials": reports})
+                # An error may leave Isaac in an invalid state; do not continue blindly.
+                if report["status"] == "error":
+                    raise RuntimeError("Trial error; inspect error.txt")
+    finally:
+        env.close()
+
+
+if __name__ == "__main__":
+    main()
