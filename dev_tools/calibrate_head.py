@@ -15,7 +15,7 @@ def main():
     p.add_argument("--asset", type=Path, default=Path("../RCareWorld-2.0/assets/robots/stretch_4/stretch_4.usd"))
     p.add_argument("--output", type=Path, default=Path("/output/dev_calibration/head_camera.json"))
     args = p.parse_args()
-        stage = Usd.Stage.Open(str(args.asset.resolve()))
+    stage = Usd.Stage.Open(str(args.asset.resolve()))
     if not stage:
         raise RuntimeError("Could not open robot asset")
     def find(name):
