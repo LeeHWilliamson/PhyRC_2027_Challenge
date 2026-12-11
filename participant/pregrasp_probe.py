@@ -35,6 +35,7 @@ class PregraspProbe:
         self.matrix=np.asarray(params["head_base_from_optical"],dtype=float)
         if self.matrix.shape!=(4,4) or not np.isfinite(self.matrix).all() or not np.allclose(self.matrix[:3,:3].T@self.matrix[:3,:3],np.eye(3),atol=1e-4):
             raise ValueError("Expected rigid static head calibration")
+        self.robot_override=params.get("robot")
         self.clearance=float(params.get("clearance_m",.15))
         self.extension=float(params.get("extension_m",.08))
         if not .10<=self.clearance<=.25 or not .03<=self.extension<=.10:
@@ -55,9 +56,16 @@ class PregraspProbe:
             self.phase="failure"
             self.result={"reason":"No garment in head camera"}
             return
-        self.robot=d["robot"]
+        self.robot=int(d["robot"] if self.robot_override is None else self.robot_override)
+        if self.robot not in (0,1):
+            raise ValueError("Invalid robot")
         i=self.robot
-        point, stats=cloth_target(obs,i,self.matrix)
+        try:
+            point, stats=cloth_target(obs,i,self.matrix)
+        except ValueError as exc:
+            self.phase="failure"
+            self.result={"reason":str(exc)}
+            return
         self.target_world=base_to_world(point,obs["base_pose_world"][i])
         self.result={**stats,"robot":i,"target_world_m":self.target_world.tolist()}
         self.origin=np.asarray(obs["grasp_pose_base"][i,:3],dtype=float).copy()
