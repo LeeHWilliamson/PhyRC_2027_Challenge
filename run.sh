@@ -39,7 +39,7 @@ if [[ "${2:-}" == --no-randomization ]]; then
     esac
 fi
 if [[ "$COMMAND" == help ]]; then
-    printf 'Usage: ./run.sh {doctor|build|prepare|gui|replay RECORDING [OPTIONS...]|smoke|python SCRIPT [ARGS...]|cpu SCRIPT [ARGS...]}\n'
+    printf 'Usage: ./run.sh {doctor|build|prepare|gui|replay RECORDING [OPTIONS...]|smoke|python SCRIPT [ARGS...]|python-gui SCRIPT [ARGS...]|cpu SCRIPT [ARGS...]}\n'
     printf 'Use ./run.sh gui --no-randomization for fixed human and shirt placement.\n'
     printf 'Use ./run.sh gui --full-record 1 for a replay/evaluation state archive only (no training images or HDF5).\n'
     printf 'Use ./run.sh gui --training-record 1 for synchronized RGBD/action HDF5 plus full recording.\n'
@@ -122,7 +122,7 @@ while IFS= read -r name; do
         ARGS+=(-e "$name");;
     esac
 done < <(compgen -e)
-if [[ "$COMMAND" == gui || "$COMMAND" == replay ]]; then
+if [[ "$COMMAND" == gui || "$COMMAND" == replay || "$COMMAND" == python-gui ]]; then
     : "${DISPLAY:?A local graphical desktop with an attached monitor is required}"
     command -v xauth >/dev/null
     touch cache/xauth
@@ -134,6 +134,10 @@ if [[ "$COMMAND" == gui || "$COMMAND" == replay ]]; then
     ARGS+=(-e STRETCH4_HEADLESS=0 -e DISPLAY -e XAUTHORITY=/tmp/.docker.xauth
            -e "STRETCH4_SHOW_COLLIDER=${STRETCH4_SHOW_COLLIDER:-0}"
            -v "$ROOT/cache/xauth:/tmp/.docker.xauth:ro" -v /tmp/.X11-unix:/tmp/.X11-unix:rw)
+    if [[ "$COMMAND" == python-gui ]]; then
+        shift
+        exec docker "${ARGS[@]}" "$IMAGE" "$@"
+    fi
     if [[ "$COMMAND" == replay ]]; then
         shift
         [[ $# -gt 0 ]] || { printf 'replay requires a recording directory\n' >&2; exit 2; }
