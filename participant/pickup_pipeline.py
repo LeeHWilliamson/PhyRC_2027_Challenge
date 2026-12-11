@@ -8,6 +8,7 @@ from hover_policy import HoverController
 from rolling_pickup import RollingPickup
 from grasp_retention import GraspRetention
 from horizontal_retention import HorizontalRetention
+from hem_alignment import HemAlignment
 
 STAGES = [
     ("navigate", ApproachPolicy, 1200),
@@ -26,12 +27,15 @@ class PickupPipeline:
     def __init__(self, params):
         self.params = {**DEFAULTS, **params}
         self.start_stage = self.params.get("start_stage", "navigate")
-        if self.start_stage not in ("navigate", "pregrasp"):
-            raise ValueError("start_stage must be navigate or pregrasp")
+        self.stages = list(STAGES)
+        if self.params.get("hem_alignment", False) or self.start_stage == "align_hem":
+            self.stages.insert(1, ("align_hem", HemAlignment, 1800))
+        if self.start_stage not in ("navigate", "pregrasp", "align_hem"):
+            raise ValueError("Invalid start_stage")
         self.reset()
 
     def reset(self):
-        self.index = 0 if self.start_stage == "navigate" else 1
+        self.index = next(i for i, stage in enumerate(self.stages) if stage[0] == self.start_stage)
         self.robot = None
         self.history = []
         self.result = {}
@@ -43,7 +47,7 @@ class PickupPipeline:
         self.enter()
 
     def enter(self):
-        name, cls, _ = STAGES[self.index]
+        name, cls, _ = self.stages[self.index]
         self.child = cls() if name == "navigate" else cls(
             {**self.params, **({"robot": self.robot} if self.robot is not None else {})})
         self.phase = name
@@ -61,7 +65,7 @@ class PickupPipeline:
         return self.child.diagnostics(obs)
 
     def fail(self, obs, reason):
-        self.result = {"reason": reason, "failed_stage": STAGES[self.index][0],
+        self.result = {"reason": reason, "failed_stage": self.stages[self.index][0],
                        "failed_phase": self.phase}
         self.terminal = "failure"
         self.phase = "failure"
@@ -77,7 +81,7 @@ class PickupPipeline:
             if self.robot is not None and bool(np.asarray(obs["gripper_close_command"][self.robot]).item()):
                 a[self.robot, 8] = 1.
             return a
-        name, _, budget = STAGES[self.index]
+        name, _, budget = self.stages[self.index]
         state = self.child_status(obs)
         selected = getattr(self.child, "robot", None)
         if selected is not None:
@@ -104,7 +108,7 @@ class PickupPipeline:
                               "diagnostics": self.child_diagnostics(obs)}
                     self.history.append(record)
                     print("[pipeline]", json.dumps(record, allow_nan=False), flush=True)
-                    if self.index == len(STAGES) - 1:
+                    if self.index == len(self.stages) - 1:
                         self.terminal = "success"
                         self.phase = "present"
                     else:
@@ -121,7 +125,7 @@ class PickupPipeline:
 
     def diagnostics(self, obs):
         return {**self.result, "phase": self.phase, "robot": self.robot,
-                "stage": STAGES[self.index][0], "stage_steps": self.steps,
+                "stage": self.stages[self.index][0], "stage_steps": self.steps,
                 "completed_stages": self.history,
                 "child": self.child_diagnostics(obs)}
 
