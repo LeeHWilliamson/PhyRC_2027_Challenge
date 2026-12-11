@@ -139,7 +139,11 @@ class RollingPickup(Pickup):
             # expected surface is probable contact, not a force measurement.
             probable=(pending<-.010 and abs(speed)<.012 and lower<self.surface+.035)
             self.contact_count=self.contact_count+1 if probable else 0
-            if self.contact_count>=5 or self.stable.update(abs(lower-(self.surface+self.lower_clearance))<.004 and abs(pending)<.010):
+            # Accept a settled near-surface pose even when small compliance
+            # prevents exact convergence to the nominal fingertip height.
+            geometric_ready = (abs(lower-(self.surface+self.lower_clearance)) < .008
+                               and abs(pending) < .010 and abs(speed) < .012)
+            if self.contact_count>=5 or self.stable.update(geometric_ready):
                 self.result.update(contact_mode="probable_compliance" if self.contact_count>=5 else "geometric_clearance",
                                    contact_lower_tip_m=lower,contact_tracking_error_m=pending)
                 self.contact_lift_target=float(ctl[0])
