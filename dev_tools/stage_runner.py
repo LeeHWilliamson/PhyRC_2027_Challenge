@@ -92,13 +92,14 @@ def trial(env, module, params, args, folder, index):
     started = time.perf_counter()
     report = {"trial": index, "params": params, "status": "running",
               "controller_sha256": sha(args.controller),
-              "slot_sha256": sha(args.slot), "source_commit": repo_revision(),
-              "slot": str(args.slot), "controller": str(args.controller)}
+              "slot_sha256": sha(args.slot) if args.slot is not None else None,
+              "seed": getattr(args, "seed", 0), "source_commit": repo_revision(),
+              "slot": str(args.slot) if args.slot is not None else None, "controller": str(args.controller)}
     write_json(folder / "report.json", report)
     obs = None
     views = None
     try:
-        obs, _ = env.reset(seed=0)
+        obs, _ = env.reset(seed=getattr(args, "seed", 0))
         snapshot(folder, "initial", obs)
         controller = module.make_controller(dict(params))
         if hasattr(controller, "reset"):
@@ -191,7 +192,9 @@ def trial(env, module, params, args, folder, index):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--slot", type=Path, required=True)
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--slot", type=Path)
+    source.add_argument("--seeds", nargs="+", type=int)
     p.add_argument("--controller", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--steps", type=int, default=200)
@@ -207,9 +210,12 @@ def main():
     args = p.parse_args()
     if min(args.steps, args.repeats, args.log_every) < 1 or args.settle_steps < 0:
         p.error("Positive steps, repeats and log-every required; settle-steps >= 0")
-    args.slot = args.slot.resolve()
+    if args.slot is not None:
+        args.slot = args.slot.resolve()
+    if args.seeds is not None and (min(args.seeds) < 0 or len(set(args.seeds)) != len(args.seeds)):
+        p.error("Use distinct nonnegative seeds")
     args.controller = args.controller.resolve()
-    if not args.slot.is_file() or not args.controller.is_file():
+    if (args.slot is not None and not args.slot.is_file()) or not args.controller.is_file():
         p.error("Slot or controller does not exist")
     configs = list(configurations(json.loads(args.params), json.loads(args.grid)))
     args.output.mkdir(parents=True, exist_ok=False)
@@ -219,7 +225,8 @@ def main():
     reports = []
     try:
         module = load_controller(args.controller)
-        for params in configs:
+        for seed, params in itertools.product(args.seeds or [0], configs):
+            args.seed = seed
             for _ in range(args.repeats):
                 i = len(reports)
                 report = trial(env, module, params, args, args.output / f"trial_{i:04d}", i)
