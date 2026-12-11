@@ -96,12 +96,30 @@ def trial(env, module, params, args, folder, index):
               "slot": str(args.slot), "controller": str(args.controller)}
     write_json(folder / "report.json", report)
     obs = None
+    views = None
     try:
         obs, _ = env.reset(seed=0)
         snapshot(folder, "initial", obs)
         controller = module.make_controller(dict(params))
         if hasattr(controller, "reset"):
             controller.reset()
+        debug_folder = folder / "debug_views"
+        if args.debug_views:
+            from debug_views import DebugViews
+            debug_folder.mkdir()
+            views = DebugViews(env, args.debug_size)
+        def capture_debug(label):
+            if views is None:
+                return
+            selected = args.debug_robot
+            if selected is None:
+                selected = getattr(controller, "robot", None)
+            if selected in (0, 1):
+                views.capture(debug_folder, label, obs, int(selected))
+            else:
+                for robot in (0, 1):
+                    views.capture(debug_folder, label, obs, robot)
+        last_phase = None
         initial_t = float(obs["simulation_time_s"])
         trace = (folder / "trace.jsonl").open("w", buffering=1)
         steps = 0
@@ -110,6 +128,11 @@ def trial(env, module, params, args, folder, index):
                 status = controller.status(obs)
                 if status not in ("running", "success", "failure"):
                     raise ValueError(f"Unknown controller status {status!r}")
+                phase = str(getattr(controller, "phase", getattr(controller, "state", status)))
+                if views is not None and (steps == 0 or phase != last_phase):
+                    safe_phase = "".join(c if c.isalnum() or c in "_-" else "_" for c in phase)[:60]
+                    capture_debug(f"{steps:04d}_{safe_phase}")
+                last_phase = phase
                 if steps % args.log_every == 0 or status != "running":
                     row = {"step": steps, "status": status,
                            "elapsed_sim_s": float(obs["simulation_time_s"]) - initial_t,
@@ -136,12 +159,14 @@ def trial(env, module, params, args, folder, index):
         finally:
             trace.close()
         snapshot(folder, "final", obs)
+        capture_debug("final")
         if report["status"] == "success" and args.save_success:
             for _ in range(args.settle_steps):
                 obs, _, terminated, truncated, _ = env.step(NEUTRAL)
                 if terminated or truncated:
                     raise RuntimeError("Environment ended during checkpoint settling")
             snapshot(folder, "settled", obs)
+            capture_debug("settled")
             settled_status = controller.status(obs)
             speeds = np.linalg.norm(obs["base_twist_world"][:,:3], axis=1)
             report["settled_status"] = settled_status
@@ -156,6 +181,8 @@ def trial(env, module, params, args, folder, index):
         report["error"] = repr(exc)
         (folder / "error.txt").write_text(traceback.format_exc())
     finally:
+        if views is not None:
+            views.close()
         report["wall_s"] = time.perf_counter() - started
         write_json(folder / "report.json", report)
         print("[experiment]", json.dumps(report, allow_nan=False), flush=True)
@@ -174,6 +201,9 @@ def main():
     p.add_argument("--log-every", type=int, default=10)
     p.add_argument("--save-success", action="store_true")
     p.add_argument("--settle-steps", type=int, default=20)
+    p.add_argument("--debug-views", action="store_true", help="Human-only external camera PNGs at phase transitions and endpoints")
+    p.add_argument("--debug-robot", type=int, choices=(0,1), default=None, help="Override automatic camera tracking robot selection")
+    p.add_argument("--debug-size", type=int, choices=(256,512,768), default=512)
     args = p.parse_args()
     if min(args.steps, args.repeats, args.log_every) < 1 or args.settle_steps < 0:
         p.error("Positive steps, repeats and log-every required; settle-steps >= 0")
