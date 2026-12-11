@@ -95,7 +95,8 @@ class RollingPickup(Pickup):
                     return np.zeros_like(a)
                 lower_local=world_to_base(tips[np.argmin(tips[:,2])],pose)
                 p=garment_local(obs,i,self.matrix)
-                band=p[(np.abs(p[:,1]-lower_local[1])<.05)&(np.abs(p[:,2]-local[2]+(g[2]-self.surface))<.045)]
+                world_z=(p@rotation_wxyz(pose[3:]).T+pose[:3])[:,2]
+                band=p[(np.abs(p[:,1]-lower_local[1])<.05)&(np.abs(world_z-self.surface)<.045)]
                 if len(band)<15:
                     self.fail("Insufficient cloth edge points in approach corridor")
                     return np.zeros_like(a)
@@ -143,6 +144,9 @@ class RollingPickup(Pickup):
                                    contact_lower_tip_m=lower,contact_tracking_error_m=pending)
                 self.contact_lift_target=float(ctl[0])
                 self.scoop_start=float(ctl[1])
+                self.scoop_measured_start=float(local[0])
+                self.contact_pending=float(pending)
+                self.close_sent=False
                 self.begin_position(obs)
                 self.change("scoop")
             else:
@@ -151,20 +155,27 @@ class RollingPickup(Pickup):
                 if pending>-.018 and self.contact_count==0:
                     a[i,3]=bounded_position(self.surface+self.lower_clearance-lower,pending,1.54,.025,3.)
         elif self.phase=="scoop":
-            if lower<self.surface-.025:
-                self.fail("Lower finger exceeded estimated surface penetration budget")
+            vertical_lag=self.contact_pending-(local[2]-self.ref_local[2])
+            if vertical_lag<-.035 or lower<self.surface-.025:
+                self.fail("Scoop exceeded estimated vertical compliance budget")
                 return a
             # Zero lift action holds the current position target. Closing
             # begins during extension, after a short configurable lead-in.
             a[i,4]=np.clip(4*(self.scoop_goal-ctl[1])/1.21,0.,.06)
-            traveled=float(ctl[1]-self.scoop_start)
+            traveled=float(local[0]-self.scoop_measured_start)
+            self.result["measured_scoop_travel_m"]=traveled
             if traveled>=self.close_delay:
+                self.close_sent=True
+            if self.close_sent:
                 a[i,8]=1.
             pending=float(ctl[1]-self.ref_ctl[1]-(local[0]-self.ref_local[0]))
             if abs(pending)>.035:
                 self.fail("Excessive arm tracking error while scooping")
                 return np.zeros_like(a)
             if self.stable.update(abs(ctl[1]-self.scoop_goal)<.006 and abs(pending)<.012):
+                if not self.close_sent:
+                    self.fail("Insertion ended before measured closure threshold")
+                    return np.zeros_like(a)
                 self.change("close_hold")
                 a[:]=0
                 a[i,8]=1.
@@ -202,7 +213,8 @@ class RollingPickup(Pickup):
                        base_tilt_change_deg=float(np.degrees(np.arccos(np.clip(rotation_wxyz(pose[3:])[:,2]@self.up0,-1,1)))),
                        lift_tracking_error_m=getattr(self,"last_pending",None),
                        lower_tip_speed_m_s=getattr(self,"last_lower_speed",None),
-                       arm_target_m=float(ctl[1]))
+                       arm_target_m=float(ctl[1]),
+                       close_sent=bool(getattr(self,"close_sent",False)))
         return out
 
 
