@@ -10,6 +10,9 @@ class SuspendedGrasp:
         self.height = float(params.get("edge_height_m", .04))
         self.angle = np.deg2rad(float(params.get("approach_angle_deg", -20)))
         self.delay = float(params.get("close_delay_m", .025))
+        self.penetration = float(params.get("penetration_m", .035))
+        if not .0 <= self.delay <= .09+self.penetration or not .02 <= self.penetration <= .065:
+            raise ValueError("Invalid pinch timing or penetration")
         # Approximate circular base envelope; tune from measured footprint.
         self.radius = float(params.get("base_radius_m", .19))
         self.margin = float(params.get("base_clearance_m", .025))
@@ -227,10 +230,10 @@ class SuspendedGrasp:
                 self.reference(obs)
                 self.change("advance")
         elif self.phase=="advance":
-            goal=self.target-np.r_[.035*self.out,0.]
+            goal=self.target-np.r_[self.penetration*self.out,0.]
             self.position(obs,a,goal,.04)
             progress=float((self.target-self.mid(obs,i))[:2]@self.out)
-            if progress<=.09-self.delay: a[i,8]=1.
+            if progress<=.09-self.delay or self.closed(obs,i): a[i,8]=1.
             if self.stable.update((np.linalg.norm((world_to_base(self.mid(obs,i),pose)-world_to_base(goal,pose))[[0,2]])<.018 if self.prepositioned else np.linalg.norm(self.mid(obs,i)-goal)<.018)):
                 self.change("close")
         elif self.phase=="close":
