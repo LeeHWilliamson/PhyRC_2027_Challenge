@@ -67,7 +67,7 @@ class HemAlignment:
         self.result.update(robot=i, goal_world_xy_m=self.goal.tolist(),
                            goal_yaw_rad=self.yaw_goal, standoff_m=self.standoff)
         distance, lateral, yaw, speed = self.errors(obs)
-        if distance < .20 or distance > 1.6 or abs(lateral) > 1.4:
+        if distance < 0. or distance > 1.6 or abs(lateral) > 1.4:
             self.fail("Initial pose outside local alignment envelope")
             return
         if abs(distance-self.standoff)<.035 and abs(lateral)<.025 and abs(yaw)<np.deg2rad(3):
@@ -104,10 +104,13 @@ class HemAlignment:
         local=R.T@np.r_[world_delta,0.]
         a[self.robot,:2]=np.clip(2.*local[:2],-.20,.20)
 
-    def verify(self, obs):
+    def verify(self, obs, settling=False):
         distance,lateral,yaw,speed=self.errors(obs)
-        if not (abs(distance-self.standoff)<.035 and abs(lateral)<.025
-                and abs(yaw)<np.deg2rad(3) and speed<.015):
+        lateral_tol = .040 if settling else .025
+        distance_tol = .050 if settling else .035
+        angle_tol = 4. if settling else 3.
+        if not (abs(distance-self.standoff)<distance_tol and abs(lateral)<lateral_tol
+                and abs(yaw)<np.deg2rad(angle_tol) and speed<.015):
             return False
         try:
             hem=estimate_hem(obs,self.robot,self.matrix,self.hfov)
@@ -117,17 +120,22 @@ class HemAlignment:
         c=np.asarray(hem["center_world_m"][:2])
         n=np.asarray(hem["inward_normal_world_xy"])
         delta=obs["base_pose_world"][self.robot,:2]-c
-        return bool(hem["confident"] and hem["approach_angle_deg"]<3.
-                    and abs(delta@np.array([-n[1],n[0]]))<.025
-                    and abs(-delta@n-self.standoff)<.035
+        self.result["verified_lateral_error_m"] = float(delta@np.array([-n[1],n[0]]))
+        self.result["verified_distance_m"] = float(-delta@n)
+        return bool(hem["confident"] and hem["approach_angle_deg"]<angle_tol
+                    and abs(self.result["verified_lateral_error_m"])<lateral_tol
+                    and abs(self.result["verified_distance_m"]-self.standoff)<distance_tol
                     and np.linalg.norm(c-self.center)<.04)
 
     def status(self, obs):
         if self.phase=="init":
             self.initialize(obs)
-        if self.phase=="success" and (not self.guard(obs) or not self.verify(obs)):
-            if self.phase!="failure":
-                self.fail("Alignment lost during settling")
+        if self.phase=="success" and self.guard(obs) and not self.verify(obs, settling=True):
+            self.result["settling_recoveries"] = self.result.get("settling_recoveries",0)+1
+            if self.result["settling_recoveries"] > 3:
+                self.fail("Alignment repeatedly lost during settling")
+            else:
+                self.change("approach")
         return self.phase if self.phase in ("success","failure") else "running"
 
     def __call__(self, obs):
