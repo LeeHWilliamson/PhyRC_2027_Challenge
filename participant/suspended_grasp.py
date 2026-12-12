@@ -8,14 +8,19 @@ class SuspendedGrasp:
     def __init__(self, params):
         self.matrix = np.asarray(params["head_base_from_optical"], float)
         self.height = float(params.get("edge_height_m", .04))
-        self.angle = np.deg2rad(float(params.get("approach_angle_deg", 0)))
+        self.angle = np.deg2rad(float(params.get("approach_angle_deg", -20)))
         self.delay = float(params.get("close_delay_m", .025))
+        # Approximate circular base envelope; tune from measured footprint.
+        self.radius = float(params.get("base_radius_m", .19))
+        self.margin = float(params.get("base_clearance_m", .025))
+        self.min_sep = 2*self.radius+self.margin
         self.reset()
 
     def reset(self):
         self.phase = "init"
         self.robot = None
         self.result = {}
+        self.closest = float("inf")
         self.n = 0
         self.stable = Stable(10)
 
@@ -132,11 +137,13 @@ class SuspendedGrasp:
         self.n+=1
         if np.linalg.norm(pose[:2]-self.start[:2])>6 or abs(pose[2]-self.start[2])>.025 or rotation_wxyz(pose[3:])[2,2]<.995:
             self.fail("Base travel/tilt guard"); return a
-        if np.linalg.norm(pose[:2]-obs["base_pose_world"][self.holder,:2])<.48:
-            self.fail("Robot separation guard"); return a
+        separation = float(np.linalg.norm(pose[:2]-obs["base_pose_world"][self.holder,:2]))
+        self.closest = min(self.closest,separation)
+        if separation<self.min_sep:
+            self.fail("Approximate base footprint clearance guard"); return a
         if self.phase not in ("release","post_release_lift","retain") and (not self.closed(obs,self.holder) or np.linalg.norm(self.mid(obs,self.holder)-self.holder_mid)>.05 or np.max(abs(obs["controller_target"][self.holder,:5]-self.holder_ctl))>.02):
             self.fail("Primary grasp moved or opened"); return a
-        if self.n>650:
+        if self.n>(1400 if self.phase in ("navigate","final_approach") else 650):
             self.fail("Phase timeout"); return a
         if self.phase=="search":
             try:
@@ -153,14 +160,37 @@ class SuspendedGrasp:
             self.yaw=float(np.arctan2(-self.out[1],-self.out[0]))
             self.goal=self.target[:2]+.79*self.out
             self.result.update(target_world_m=self.target.tolist(),base_goal=self.goal.tolist(),approach_out=self.out.tolist())
+            self.stage_goal=self.goal+.30*self.out
+            # Stop short of the other base even if the visual goal overlaps it.
+            center=obs["base_pose_world"][self.holder,:2]
+            delta=self.goal-center
+            distance=np.linalg.norm(delta)
+            if distance<self.min_sep+.045:
+                if distance<1e-6:
+                    self.fail("Goal coincides with holder base"); return a
+                self.goal=center+delta/distance*(self.min_sep+.045)
+                self.stage_goal=self.goal+.30*self.out
+            self.result.update(adjusted_base_goal=self.goal.tolist(), staging_goal=self.stage_goal.tolist(), minimum_base_separation_m=self.min_sep)
             self.change("navigate")
         elif self.phase=="navigate":
-            if self.stable.update(self.drive(obs,a,self.goal,self.yaw)):
+            if self.stable.update(self.drive(obs,a,self.stage_goal,self.yaw)):
                 self.change("orient")
         elif self.phase=="orient":
             ctl=obs["controller_target"][i]
             a[i,5:8]=np.clip(-.8*ctl[2:5],-.10,.10)
             if self.stable.update(np.max(abs(ctl[2:5]))<.025):
+                self.reference(obs)
+                self.change("raise")
+        elif self.phase=="raise":
+            local=np.mean(obs["fingertip_position_base"][i],axis=0)
+            ctl=obs["controller_target"][i]
+            err=self.target[2]-self.mid(obs,i)[2]
+            pending=ctl[0]-self.ref_ctl[0]-(local[2]-self.ref_local[2])
+            a[i,3]=bounded_position(err,pending,1.54,.12,4.)
+            if self.stable.update(abs(err)<.018 and abs(pending)<.018):
+                self.change("final_approach")
+        elif self.phase=="final_approach":
+            if self.stable.update(self.drive(obs,a,self.goal,self.yaw,.07)):
                 self.reference(obs)
                 self.change("align")
         elif self.phase=="align":
@@ -211,12 +241,24 @@ class SuspendedGrasp:
                 self.change("success")
             elif self.n>=160:
                 self.fail("Could not sustain three seconds of visual retention after handoff")
+        # Predict inward base motion from commanded translation; slow near holder,
+        # suppress radial inward motion before entering the approximate envelope.
+        if separation<.65:
+            rot=rotation_wxyz(pose[3:])[:2,:2]
+            radial=(pose[:2]-obs["base_pose_world"][self.holder,:2])/max(separation,1e-6)
+            velocity=rot@a[i,:2]
+            inward=float(velocity@radial)
+            if inward<0:
+                factor=float(np.clip((separation-self.min_sep-.015)/.18,0.,1.))
+                velocity-=inward*(1-factor)*radial
+            a[i,:2]=np.clip(rot.T@velocity,-.07,.07)
+            a[i,2]=np.clip(a[i,2],-.07,.07)
         return a
 
     def diagnostics(self,obs):
         out={**self.result,"phase":self.phase}
         if self.robot is not None:
-            out.update(midpoint_world_m=self.mid(obs,self.robot).tolist(),
+            out.update(base_separation_m=float(np.linalg.norm(obs["base_pose_world"][self.robot,:2]-obs["base_pose_world"][self.holder,:2])), closest_base_separation_m=self.closest if np.isfinite(self.closest) else None, midpoint_world_m=self.mid(obs,self.robot).tolist(),
                        near_blue_points=self.evidence(obs),
                        base_world_xy_m=obs["base_pose_world"][self.robot,:2].tolist())
         return out
