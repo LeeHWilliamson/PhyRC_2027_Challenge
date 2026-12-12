@@ -25,18 +25,15 @@ class PrepareGarment(LevelExpand):
         self.yaw0=np.array([yaw_from_pose(p) for p in self.pose0])
         self.yaw_goal=self.yaw0.copy()
         for i in (0,1):
-            # Point from grasp origin toward fingertip midpoint, not camera.
-            origin=base_to_world(obs["grasp_pose_base"][i,:3],self.pose0[i])
-            v=self.m0[i,:2]-origin[:2]
-            if np.linalg.norm(v)<.008:
-                self.fail("Cannot establish horizontal pointing direction"); return
+            # Base +X is the telescoping arm extension axis, not necessarily wrist heading.
+            v=rotation_wxyz(self.pose0[i,3:])[:2,0]
             desired=self.axis*(1 if i==0 else -1)
             offset=wrap_angle(np.arctan2(desired[1],desired[0])-np.arctan2(v[1],v[0]))
             if self.align: self.yaw_goal[i]=wrap_angle(self.yaw0[i]+offset)
         self.result.update(initial_arm_targets_m=self.ctl0[:,1].tolist(),
                            requested_arm_targets_m=self.arm_targets.tolist(),
                            initial_alignment_error_deg=np.degrees(self.errors(obs)).tolist(),
-                           active_hold=self.active,align_grippers=self.align)
+                           active_hold=self.active,align_grippers=self.align,alignment_reference="base_arm_extension_axis")
         self.change("level")
 
     def goals(self,width):
@@ -47,7 +44,7 @@ class PrepareGarment(LevelExpand):
         err=[]
         for i in (0,1):
             pose=obs["base_pose_world"][i]
-            v=self.mid(obs,i)[:2]-base_to_world(obs["grasp_pose_base"][i,:3],pose)[:2]
+            v=rotation_wxyz(pose[3:])[:2,0]
             desired=self.axis*(1 if i==0 else -1)
             err.append(wrap_angle(np.arctan2(desired[1],desired[0])-np.arctan2(v[1],v[0])))
         return np.array(err)
