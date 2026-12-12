@@ -34,6 +34,7 @@ class PrepareGarment(LevelExpand):
                            requested_arm_targets_m=self.arm_targets.tolist(),
                            initial_alignment_error_deg=np.degrees(self.errors(obs)).tolist(),
                            active_hold=self.active,align_grippers=self.align,alignment_reference="base_arm_extension_axis")
+        self.result.update(initial_grasp_orientation=self.grasp_orientation(obs))
         self.change("level")
 
     def goals(self,width):
@@ -48,6 +49,26 @@ class PrepareGarment(LevelExpand):
             desired=self.axis*(1 if i==0 else -1)
             err.append(wrap_angle(np.arctan2(desired[1],desired[0])-np.arctan2(v[1],v[0])))
         return np.array(err)
+
+    def grasp_orientation(self,obs):
+        # Public grasp-frame quaternion is wxyz in base coordinates.
+        # Report all axes; do not assume an undocumented local forward axis.
+        frames=[]
+        for i in (0,1):
+            rb=rotation_wxyz(obs["base_pose_world"][i,3:])
+            rg=rotation_wxyz(obs["grasp_pose_base"][i,3:])
+            rw=rb@rg
+            desired=np.r_[self.axis*(1 if i==0 else -1),0.]
+            axes={}
+            for j,name in enumerate(("x","y","z")):
+                v=rw[:,j]
+                h=np.linalg.norm(v[:2])
+                yaw=None if h<.05 else float(np.degrees(wrap_angle(np.arctan2(desired[1],desired[0])-np.arctan2(v[1],v[0]))))
+                axes[name]={"world_vector":v.tolist(),"horizontal_yaw_error_deg":yaw,
+                            "angle_to_inward_axis_deg":float(np.degrees(np.arccos(np.clip(v@desired,-1.,1.))))}
+            frames.append({"quaternion_base_wxyz":obs["grasp_pose_base"][i,3:].tolist(),
+                           "rotation_world":rw.tolist(),"axes":axes})
+        return frames
 
     def geometry_ok(self,obs,m,counts,goals,tol=.025):
         return (all(self.closed(obs,i) for i in (0,1)) and min(counts)>=18
@@ -138,7 +159,9 @@ class PrepareGarment(LevelExpand):
         out=super().diagnostics(obs)
         if hasattr(self,"arm_targets"):
             out.update(arm_targets_m=obs["controller_target"][:,1].tolist(),
-                       alignment_error_deg=np.degrees(self.errors(obs)).tolist())
+                       alignment_error_deg=np.degrees(self.errors(obs)).tolist(),
+                       arm_alignment_error_deg=np.degrees(self.errors(obs)).tolist(),
+                       grasp_orientation=self.grasp_orientation(obs))
         return out
 
 def make_controller(params):
