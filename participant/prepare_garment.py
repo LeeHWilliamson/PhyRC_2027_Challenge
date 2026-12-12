@@ -11,7 +11,9 @@ class PrepareGarment(LevelExpand):
     def __init__(self, params):
         self.arm_goal=float(params.get("arm_target_m",0.0))
         self.active=bool(params.get("active_hold",True))
-        self.align=bool(params.get("align_grippers",True))
+        self.align=bool(params.get("align_grippers",False))
+        self.stall_steps=int(20*float(params.get("stall_s",5.)))
+        if not 20<=self.stall_steps<=400: raise ValueError("Invalid stall timeout")
         if not 0<=self.arm_goal<=.30:
             raise ValueError("Arm target outside experimental range")
         super().__init__(params)
@@ -36,6 +38,32 @@ class PrepareGarment(LevelExpand):
                            active_hold=self.active,align_grippers=self.align,alignment_reference="base_arm_extension_axis")
         self.result.update(initial_grasp_orientation=self.grasp_orientation(obs))
         self.change("level")
+
+    def change(self,phase):
+        super().change(phase)
+        self.watch_best=None
+        self.watch_last=0
+
+    def watchdog(self,obs,m,goal,arms=None,yaws=None,enabled=True):
+        # Track remaining error, not mere movement (oscillation is not progress).
+        # Disable during planned ramps; evaluate convergence only once target is fixed.
+        if not enabled:
+            self.watch_best=None
+            self.watch_last=self.n
+            return False
+        e=float(np.max(np.linalg.norm(m-goal,axis=1)))
+        if arms is not None:
+            e+=float(np.max(abs(obs["controller_target"][:,1]-arms)))
+        if yaws is not None:
+            e+=.20*max(abs(wrap_angle(yaws[i]-yaw_from_pose(obs["base_pose_world"][i]))) for i in (0,1))
+        self.result["last_progress_error_m_equivalent"]=e
+        if self.watch_best is None or e<self.watch_best-.003:
+            self.watch_best=e
+            self.watch_last=self.n
+        if self.n-self.watch_last>=self.stall_steps:
+            self.fail("No meaningful convergence for %.1f simulated seconds"%(self.stall_steps/20))
+            return True
+        return False
 
     def goals(self,width):
         return np.column_stack((self.center+np.array([-1.,1.])[:,None]*self.axis*width/2,
@@ -123,18 +151,24 @@ class PrepareGarment(LevelExpand):
             goals=self.goals(w); goals[:,2]=z
             self.servo(obs,a,m,goals,self.yaw0)
             if self.stable.update(t>=1 and self.geometry_ok(obs,m,c,self.prep_goals)):
-                self.change("align")
+                self.change("align" if self.align else "retract")
+            elif self.watchdog(obs,m,self.prep_goals,enabled=t>=1):
+                return a
         elif self.phase=="align":
             self.servo(obs,a,m,self.prep_goals,self.yaw_goal)
             aligned=not self.align or np.max(abs(self.errors(obs)))<np.deg2rad(4)
             if self.stable.update(aligned and self.geometry_ok(obs,m,c,self.prep_goals)):
                 self.change("retract")
+            elif self.watchdog(obs,m,self.prep_goals,yaws=self.yaw_goal):
+                return a
         elif self.phase=="retract":
             self.servo(obs,a,m,self.prep_goals,self.yaw_goal,self.arm_targets)
             if self.stable.update(np.max(abs(ctl[:,1]-self.arm_targets))<.012 and self.geometry_ok(obs,m,c,self.prep_goals)):
                 self.result["arm_targets_after_retract_m"]=ctl[:,1].tolist()
                 self.result["span_after_retract_m"]=span
                 self.change("expand")
+            elif self.watchdog(obs,m,self.prep_goals,arms=self.arm_targets):
+                return a
         elif self.phase=="expand":
             t=min(1.,self.n/(20*self.ramp))
             w=self.prep_width+t*(self.width-self.prep_width)
@@ -143,15 +177,17 @@ class PrepareGarment(LevelExpand):
                 self.result["span_at_hold_entry_m"]=span
                 self.change("hold")
                 self.stable=Stable(60)
+            elif self.watchdog(obs,m,self.goals(self.width),arms=self.arm_targets,enabled=t>=1):
+                return a
         elif self.phase=="hold":
             if self.active:
                 self.servo(obs,a,m,self.goals(self.width),self.yaw_goal,self.arm_targets)
             if self.stable.update(self.valid(obs,m,c)):
                 self.result["span_at_hold_end_m"]=span
                 self.change("success")
-            elif self.n>240:
+            elif self.n>160:
                 self.fail("Could not hold final geometry for three seconds")
-        if self.phase not in ("success","failure") and self.n>1400:
+        if self.phase not in ("success","failure") and self.n>600:
             self.fail("Preparation phase timeout")
         return a
 
