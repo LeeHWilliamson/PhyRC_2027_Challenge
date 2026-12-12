@@ -48,7 +48,7 @@ class PickupPipeline:
 
     def enter(self):
         name, cls, _ = self.stages[self.index]
-        self.child = cls() if name == "navigate" else cls(
+        self.child = cls(self.params) if name == "navigate" else cls(
             {**self.params, **({"robot": self.robot} if self.robot is not None else {})})
         self.phase = name
         self.steps = 0
@@ -61,7 +61,7 @@ class PickupPipeline:
 
     def child_diagnostics(self, obs):
         if self.index == 0:
-            return {"state": self.child.state, "robot": self.child.robot}
+            return {"state": self.child.state, "robot": self.child.robot, "allocation": self.child.selection}
         return self.child.diagnostics(obs)
 
     def fail(self, obs, reason):
