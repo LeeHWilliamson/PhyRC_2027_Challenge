@@ -14,6 +14,7 @@ class SuspendedGrasp:
         self.radius = float(params.get("base_radius_m", .19))
         self.margin = float(params.get("base_clearance_m", .025))
         self.min_sep = 2*self.radius+self.margin
+        self.prepositioned = bool(params.get("prepositioned", False))
         self.reset()
 
     def reset(self):
@@ -95,7 +96,27 @@ class SuspendedGrasp:
         self.holder_mid = self.mid(obs,self.holder)
         self.holder_ctl = obs["controller_target"][self.holder,:5].copy()
         self.result.update(robot=self.robot,holder=self.holder)
-        self.change("search")
+        if self.prepositioned:
+            # Preserve the manually established base and wrist orientation.
+            self.out=-rotation_wxyz(self.start[3:])[:2,0]
+            self.out/=np.linalg.norm(self.out)
+            mid=self.mid(obs,self.robot)
+            p=self.points(obs,blue_mask)
+            delta=p-mid
+            forward=rotation_wxyz(self.start[3:])[:,0]
+            along=delta@forward
+            cross=np.linalg.norm(delta-along[:,None]*forward,axis=1)
+            candidates=p[(along>.04)&(along<.35)&(cross<.045)]
+            if len(candidates)<8:
+                self.fail("No visible blue fabric in manually aligned grasp corridor"); return
+            d=(candidates-mid)@forward
+            near=candidates[d<=np.quantile(d,.25)+.012]
+            self.target=np.median(near,axis=0)
+            self.result.update(prepositioned=True,target_world_m=self.target.tolist(),initial_midpoint_world_m=mid.tolist(),corridor_points=len(candidates),initial_target_base_error_m=(world_to_base(self.target,self.start)-world_to_base(mid,self.start)).tolist())
+            self.reference(obs)
+            self.change("align")
+        else:
+            self.change("search")
 
     def status(self, obs):
         if self.phase=="init": self.initialize(obs)
@@ -122,8 +143,8 @@ class SuspendedGrasp:
         pending=ctl[:2]-self.ref_ctl[:2]-np.array([local[2]-self.ref_local[2],local[0]-self.ref_local[0]])
         a[i,3]=bounded_position(e[2],pending[0],1.54,limit,4.)
         a[i,4]=bounded_position(e[0],pending[1],1.21,limit,4.)
-        a[i,1]=np.clip(2*e[1],-.05,.05)
-        return np.linalg.norm(e)<.014 and np.linalg.norm(pending)<.018
+        a[i,1]=0. if self.prepositioned else np.clip(2*e[1],-.05,.05)
+        return (np.linalg.norm(e[[0,2]])<.014 and abs(e[1])<.035 if self.prepositioned else np.linalg.norm(e)<.014) and np.linalg.norm(pending)<.018
 
     def reference(self,obs):
         self.ref_ctl=obs["controller_target"][self.robot].copy()
@@ -135,11 +156,11 @@ class SuspendedGrasp:
         i=self.robot
         pose=obs["base_pose_world"][i]
         self.n+=1
-        if np.linalg.norm(pose[:2]-self.start[:2])>6 or abs(pose[2]-self.start[2])>.025 or rotation_wxyz(pose[3:])[2,2]<.995:
+        if np.linalg.norm(pose[:2]-self.start[:2])>(.025 if self.prepositioned else 6) or abs(pose[2]-self.start[2])>.025 or rotation_wxyz(pose[3:])[2,2]<.995:
             self.fail("Base travel/tilt guard"); return a
         separation = float(np.linalg.norm(pose[:2]-obs["base_pose_world"][self.holder,:2]))
         self.closest = min(self.closest,separation)
-        if separation<self.min_sep:
+        if separation<(min(self.min_sep, np.linalg.norm(self.start[:2]-obs["base_pose_world"][self.holder,:2])-.015) if self.prepositioned else self.min_sep):
             self.fail("Approximate base footprint clearance guard"); return a
         if self.phase not in ("release","post_release_lift","retain") and (not self.closed(obs,self.holder) or np.linalg.norm(self.mid(obs,self.holder)-self.holder_mid)>.05 or np.max(abs(obs["controller_target"][self.holder,:5]-self.holder_ctl))>.02):
             self.fail("Primary grasp moved or opened"); return a
@@ -195,7 +216,7 @@ class SuspendedGrasp:
                 self.change("align")
         elif self.phase=="align":
             # Refine from current head observations before reaching into fabric.
-            if self.n==1:
+            if self.n==1 and not self.prepositioned:
                 try:
                     target,_=self.edge(obs)
                     if np.linalg.norm(target-self.target)<.15: self.target=target
@@ -210,7 +231,7 @@ class SuspendedGrasp:
             self.position(obs,a,goal,.04)
             progress=float((self.target-self.mid(obs,i))[:2]@self.out)
             if progress<=.09-self.delay: a[i,8]=1.
-            if self.stable.update(np.linalg.norm(self.mid(obs,i)-goal)<.018):
+            if self.stable.update((np.linalg.norm((world_to_base(self.mid(obs,i),pose)-world_to_base(goal,pose))[[0,2]])<.018 if self.prepositioned else np.linalg.norm(self.mid(obs,i)-goal)<.018)):
                 self.change("close")
         elif self.phase=="close":
             a[i,8]=1.
