@@ -13,9 +13,9 @@ def rot(a):
 
 class RotateGarment(LevelExpand):
     def __init__(self,params):
-        self.angle=np.deg2rad(float(params.get("rotation_deg",30.)))
+        self.rotation_angle=np.deg2rad(float(params.get("rotation_deg",30.)))
         self.stall_steps=int(20*float(params.get("stall_s",5.)))
-        if not 5<=abs(np.degrees(self.angle))<=45 or not 20<=self.stall_steps<=400:
+        if not 5<=abs(np.degrees(self.rotation_angle))<=45 or not 20<=self.stall_steps<=400:
             raise ValueError("Invalid rotation or stall timeout")
         super().__init__(params)
 
@@ -29,7 +29,7 @@ class RotateGarment(LevelExpand):
         self.best=0.
         self.last_progress=0
         self.result.update(target_horizontal_span_m=self.width,target_height_m=self.z,
-                           requested_rotation_deg=float(np.degrees(self.angle)),
+                           requested_rotation_deg=float(np.degrees(self.rotation_angle)),
                            initial_base_yaw_deg=np.degrees(self.yaw0).tolist())
         self.change("rotate")
 
@@ -47,11 +47,11 @@ class RotateGarment(LevelExpand):
         return np.array([wrap_angle(self.yaw0[i]+theta-yaw_from_pose(obs["base_pose_world"][i])) for i in (0,1)])
 
     def valid(self,obs,m,c):
-        goals,_=self.targets(self.angle)
+        goals,_=self.targets(self.rotation_angle)
         return (super().valid(obs,m,c)
                 and np.max(np.linalg.norm(m-goals,axis=1))<.025
-                and abs(wrap_angle(self.actual_angle(m)-self.angle))<np.deg2rad(4)
-                and np.max(abs(self.yaw_error(obs,self.angle)))<np.deg2rad(4)
+                and abs(wrap_angle(self.actual_angle(m)-self.rotation_angle))<np.deg2rad(4)
+                and np.max(abs(self.yaw_error(obs,self.rotation_angle)))<np.deg2rad(4)
                 and np.max(abs(obs["controller_target"][:,1:5]-self.ctl0[:,1:5]))<.02)
 
     def __call__(self,obs):
@@ -85,10 +85,10 @@ class RotateGarment(LevelExpand):
             # Advance a shared reference only while BOTH robots track it.
             # Keep yaw correction enabled even if translation lags.
             if tracking<.035 and yaw_tracking<np.deg2rad(7):
-                increment=abs(self.angle)/(20*self.ramp)
-                self.theta=np.sign(self.angle)*min(abs(self.angle),abs(self.theta)+increment)
+                increment=abs(self.rotation_angle)/(20*self.ramp)
+                self.theta=np.sign(self.rotation_angle)*min(abs(self.rotation_angle),abs(self.theta)+increment)
         else:
-            self.theta=self.angle
+            self.theta=self.rotation_angle
         goals,yaws=self.targets(self.theta)
         for i in (0,1):
             r=rotation_wxyz(poses[i,3:])
@@ -107,14 +107,14 @@ class RotateGarment(LevelExpand):
             a[i,3]=bounded_position(tip_e[2],pending,1.54,.09,4.)
         if self.phase=="rotate":
             # Progress is limited by the least advanced of pair and base yaws.
-            sign=np.sign(self.angle)
+            sign=np.sign(self.rotation_angle)
             actual=sign*self.actual_angle(m)
             body=[sign*wrap_angle(yaw_from_pose(poses[i])-self.yaw0[i]) for i in (0,1)]
             progress=min(actual,*body)
             if progress>self.best+np.deg2rad(.75):
                 self.best=progress
                 self.last_progress=self.n
-            if self.stable.update(abs(self.theta-self.angle)<1e-7 and self.valid(obs,m,c)):
+            if self.stable.update(abs(self.theta-self.rotation_angle)<1e-7 and self.valid(obs,m,c)):
                 self.change("hold")
                 self.stable=Stable(60)
             elif self.n-self.last_progress>=self.stall_steps and not self.valid(obs,m,c):
