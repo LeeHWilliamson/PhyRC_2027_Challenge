@@ -95,7 +95,7 @@ class SuspendedGrasp:
     def status(self, obs):
         if self.phase=="init": self.initialize(obs)
         if self.phase=="success":
-            if not self.closed(obs,self.robot) or self.evidence(obs)<12:
+            if not self.closed(obs,self.robot) or self.closed(obs,self.holder) or self.evidence(obs)<12:
                 self.fail("Visual retention lost during settle")
         return self.phase if self.phase in ("success","failure") else "running"
 
@@ -134,7 +134,7 @@ class SuspendedGrasp:
             self.fail("Base travel/tilt guard"); return a
         if np.linalg.norm(pose[:2]-obs["base_pose_world"][self.holder,:2])<.48:
             self.fail("Robot separation guard"); return a
-        if self.phase not in ("release","retain") and (not self.closed(obs,self.holder) or np.linalg.norm(self.mid(obs,self.holder)-self.holder_mid)>.05 or np.max(abs(obs["controller_target"][self.holder,:5]-self.holder_ctl))>.02):
+        if self.phase not in ("release","post_release_lift","retain") and (not self.closed(obs,self.holder) or np.linalg.norm(self.mid(obs,self.holder)-self.holder_mid)>.05 or np.max(abs(obs["controller_target"][self.holder,:5]-self.holder_ctl))>.02):
             self.fail("Primary grasp moved or opened"); return a
         if self.n>650:
             self.fail("Phase timeout"); return a
@@ -179,7 +179,7 @@ class SuspendedGrasp:
             goal=self.target-np.r_[.035*self.out,0.]
             self.position(obs,a,goal,.04)
             progress=float((self.target-self.mid(obs,i))[:2]@self.out)
-            if progress>=self.delay-.09: a[i,8]=1.
+            if progress<=.09-self.delay: a[i,8]=1.
             if self.stable.update(np.linalg.norm(self.mid(obs,i)-goal)<.018):
                 self.change("close")
         elif self.phase=="close":
@@ -197,12 +197,20 @@ class SuspendedGrasp:
             elif self.n>80: self.fail("Insufficient secondary visual grasp evidence")
         elif self.phase=="release":
             a[self.holder,8]=-1.
-            if self.n>=15: self.change("retain")
+            if self.n>=15 and not self.closed(obs,self.holder):
+                self.reference(obs)
+                self.retain_goal=self.mid(obs,i)+np.array([0.,0.,.035])
+                self.change("post_release_lift")
+        elif self.phase=="post_release_lift":
+            if self.stable.update(self.position(obs,a,self.retain_goal,.035)):
+                self.change("retain")
         elif self.phase=="retain":
-            if self.evidence(obs)<12 and self.n>20:
-                self.fail("Fabric lost after handoff")
-            elif self.n>=60 and self.evidence(obs)>=12 and self.closed(obs,i):
+            if self.stable.count==0:
+                self.stable=Stable(60)
+            if self.stable.update(self.evidence(obs)>=12 and self.closed(obs,i) and not self.closed(obs,self.holder)):
                 self.change("success")
+            elif self.n>=160:
+                self.fail("Could not sustain three seconds of visual retention after handoff")
         return a
 
     def diagnostics(self,obs):
