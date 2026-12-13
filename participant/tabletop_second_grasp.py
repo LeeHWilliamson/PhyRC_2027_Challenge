@@ -17,6 +17,7 @@ class SecondGrasp(FirstGrasp):
         self.holder_bad=0
         self.alignment_steps=0
         self.holder_evidence=None
+        self.partner_sweep_rejection=None
 
     def partner_intent_ok(self,obs):
         return bool(np.asarray(obs["gripper_close_command"]).reshape(2)[1-self.robot])
@@ -107,6 +108,14 @@ class SecondGrasp(FirstGrasp):
         self.reference(obs)
         self.change("g3_raise")
 
+    def holder_stationary(self,obs):
+        j=self.holder
+        pose=obs["base_pose_world"][j]
+        return (self.partner_intent_ok(obs) and
+                np.max(abs(np.asarray(obs["controller_target"][j,:6])-self.holder_reference))<=.02 and
+                np.linalg.norm(pose[:2]-self.original_start[j,:2])<=.035 and
+                abs(pose[2]-self.original_start[j,2])<=.018 and rotation_wxyz(pose[3:])[2,2]>=.995)
+
     def status(self,obs):
         if self.phase=="init": self.initialize(obs)
         if self.phase=="failure": return "failure"
@@ -114,8 +123,8 @@ class SecondGrasp(FirstGrasp):
         status=super().status(obs)
         if status=="success":
             self.holder_evidence=self.holder_visual(obs)
-            if not self.holder_ok(self.holder_evidence):
-                self.fail("First grasp visual proxy lost at bilateral verification")
+            if not self.holder_stationary(obs) or not self.holder_ok(self.holder_evidence):
+                self.fail("First grasp or holder pose lost at bilateral verification")
                 return "failure"
         return status
 
@@ -123,11 +132,8 @@ class SecondGrasp(FirstGrasp):
         a=np.zeros((2,9),np.float32)
         if self.status(obs)!="running": return a
         j=self.holder; i=self.robot
-        if not self.partner_intent_ok(obs) or np.max(abs(
-                np.asarray(obs["controller_target"][j,:6])-self.holder_reference))>.02:
-            self.fail("First holder intent or target changed"); return a
-        if np.linalg.norm(obs["base_pose_world"][j,:2]-self.original_start[j,:2])>.035:
-            self.fail("First holder base displaced"); return a
+        if not self.holder_stationary(obs):
+            self.fail("First holder intent, target or base changed"); return a
         self.holder_evidence=self.holder_visual(obs)
         self.holder_bad=0 if self.holder_ok(self.holder_evidence) else self.holder_bad+1
         if self.holder_bad>=20:
@@ -135,6 +141,8 @@ class SecondGrasp(FirstGrasp):
         if not self.aligning:
             a=super().__call__(obs)
             # Zero commands hold the first holder's existing targets, including grip.
+            if self.phase!="failure" and not self.partner_clear(obs,a):
+                self.fail("Predicted moving component overlaps first holder"); return np.zeros_like(a)
             return a
         self.total+=1; self.n+=1; self.alignment_steps+=1
         self.transforms=self.model.prepare(obs,runtime=True)
@@ -188,11 +196,54 @@ class SecondGrasp(FirstGrasp):
                 self.aligning=False
                 self.initialize_acquisition(obs)
                 return np.zeros_like(a)
+        if not self.partner_clear(obs,a):
+            self.fail("Predicted moving component overlaps first holder"); return np.zeros_like(a)
         if not self.sweep_clear(obs,a):
             self.refresh(obs)
             if not self.sweep_clear(obs,a):
                 self.fail("Observed obstruction during G3 alignment"); return np.zeros_like(a)
         return a
+
+    def partner_clear(self,obs,a):
+        """Conservative short-horizon moving-link world AABB overlap check.
+        Separate from depth grid, which intentionally masks both robots.
+        Not a full articulated swept-volume or collision certification.
+        """
+        i=self.robot; j=self.holder
+        if not np.any(a[i,:8]) and not (a[i,8]>.5 and not bool(np.asarray(obs["gripper_close_command"]).reshape(2)[i])):
+            return True
+        q=np.asarray(obs["joint_position"][i],float)
+        dq=np.zeros(13)
+        dq[3]=a[i,3]*1.54*.10
+        dq[4:8]=a[i,4]*1.21*.10/4
+        dq[8:11]=a[i,5:8]*5.5*.10
+        # Closure is not a velocity command; inspect a conservative fully
+        # closed endpoint as well as current shape when closing is requested.
+        close=a[i,8]>.5
+        if close:
+            dq[11:13]=.103-q[11:13]
+        poses=np.asarray(obs["base_pose_world"],float)
+        shift=np.r_[a[i,:2]*.616*.10,0.]
+        def bounds(t,link,lo,hi,pose,offset):
+            c=np.array([[x,y,z] for x in (lo[0],hi[0]) for y in (lo[1],hi[1]) for z in (lo[2],hi[2])])
+            m=t[link]
+            w=(c@m[:3,:3].T+m[:3,3]+offset)@rotation_wxyz(pose[3:]).T+pose[:3]
+            return w.min(axis=0),w.max(axis=0)
+        boxes=self.physical.boxes
+        holding=[(name,*bounds(self.transforms[j],link,lo,hi,poses[j],np.zeros(3))) for link,name,lo,hi in boxes]
+        current=self.physical.transforms(q)
+        endpoint=self.physical.transforms(q+dq)
+        for f in (0.,.5,1.):
+            future=self.physical.transforms(q+f*dq)
+            for link,name,lo,hi in boxes:
+                if not np.any(shift) and np.allclose(current[link],endpoint[link],atol=1e-7): continue
+                low,high=bounds(future,link,lo,hi,poses[i],f*shift)
+                for other,other_low,other_high in holding:
+                    if np.all(high+.005>=other_low) and np.all(other_high+.005>=low):
+                        self.partner_sweep_rejection=dict(step=self.total,phase=self.phase,
+                            active_component=name,holder_component=other,fraction=f)
+                        return False
+        return True
 
     def diagnostics(self,obs):
         # G2's diagnostics expect initialized acquisition fields only when targets exist.
@@ -200,6 +251,7 @@ class SecondGrasp(FirstGrasp):
         d.update(alignment_steps=self.alignment_steps,first_holder=self.holder,
                  first_holder_visual=self.holder_evidence,
                  first_holder_missing_frames=self.holder_bad,
+                 partner_sweep_rejection=self.partner_sweep_rejection,
                  bilateral_retention_proxy=self.phase=="success")
         return d
 
