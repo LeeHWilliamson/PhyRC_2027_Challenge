@@ -36,10 +36,13 @@ def capture_contact(folder,label,obs,c,step,before,after,action):
         boxes.append((name,world))
     if not boxes: raise ValueError("No lower finger boxes")
     all_corners=np.concatenate([p for _,p in boxes])
-    lowest=all_corners[np.argmin(all_corners[:,2])]
+    box_lowest=all_corners[np.argmin(all_corners[:,2])]
+    mesh_parts=[(name,p@r.T+pose[:3]) for name,p in c.finger_vertices(obs,side)]
+    vertices=np.concatenate([p for _,p in mesh_parts])
+    lowest=vertices[np.argmin(vertices[:,2])]
     # Local table patch under the finger and insertion corridor. World Z
     # is the controller's independently estimated support height.
-    local=(all_corners-pose[:3])@r
+    local=(vertices-pose[:3])@r
     x0=min(local[:,0].min(),c.edge_x)-.04
     x1=max(local[:,0].max(),c.edge_x)+.10
     y0=local[:,1].min()-.05; y1=local[:,1].max()+.05
@@ -53,9 +56,12 @@ def capture_contact(folder,label,obs,c,step,before,after,action):
     meta=dict(observation_step=step,controller_step=c.total,phase_before=before,
         phase_after=after,simulation_time_s=float(obs["simulation_time_s"]),
         next_action=action.tolist(),robot=i,lower_side=side,table_z_m=float(c.table_z),
-        fabric_z_m=float(c.surface[i]),lowest_box_corner_world_m=lowest.tolist(),
+        fabric_z_m=float(c.surface[i]),lowest_box_corner_world_m=box_lowest.tolist(),
+        lowest_mesh_vertex_world_m=lowest.tolist(),
+        box_clearance_m=float(box_lowest[2]-c.table_z),
+        mesh_component_extrema=[dict(component=name,vertex_count=len(p),lowest_world_z_m=float(p[:,2].min())) for name,p in mesh_parts],
         measured_lower_tip_world_m=tips[j].tolist(),
-        corner_clearance_m=float(lowest[2]-c.table_z),
+        mesh_clearance_m=float(lowest[2]-c.table_z),
         controller_clearance_m=float(c.geometry(obs,i)-c.table_z),
         estimated_edge_base_x_m=float(c.edge_x),
         boxes=[dict(component=name,corners_world_m=p.tolist()) for name,p in boxes],
@@ -78,12 +84,18 @@ def capture_contact(folder,label,obs,c,step,before,after,action):
                 for bit in (1,2,4):
                     b=a^bit
                     if a<b and min(z[a],z[b])>0: line(im,q[a],q[b],[255,80,220])
+        # Mesh point overlay, in addition to conservative wireframe boxes.
+        q,z=uv(vertices)
+        good=(z>0)&np.isfinite(q).all(axis=1)
+        pixels=np.rint(q[good]).astype(int)
+        pixels=pixels[(pixels[:,0]>=0)&(pixels[:,0]<w)&(pixels[:,1]>=0)&(pixels[:,1]<h)]
+        im[pixels[:,1],pixels[:,0]]=[180,80,255]
         q,z=uv([lowest,foot,tips[j]])
         if min(z[:2])>0: line(im,q[0],q[1],[255,140,0])
         if z[0]>0: marker(im,q[0],[255,140,0])
         if z[2]>0: marker(im,q[2],[0,255,0],ring=True)
         samples=[]
-        for name,p,d in zip(("lowest_corner","table_below_corner","measured_tip"),q,z):
+        for name,p,d in zip(("lowest_mesh_vertex","table_below_vertex","measured_tip"),q,z):
             row=dict(kind=name,uv=p.tolist() if np.isfinite(p).all() else None,optical_depth_m=float(d))
             if np.isfinite(p).all():
                 x,y=np.rint(p).astype(int)
