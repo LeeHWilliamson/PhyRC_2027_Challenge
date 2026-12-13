@@ -14,6 +14,12 @@ def main():
     returns = np.array([[x,y,z] for x in (-.1615,-.1092)
                         for y in (.1306,.1444) for z in (1.5388,1.5734)])
     controls = np.array([[.21,0,1.40],[.25,0,1.55],[.21,0,1.70]])
+    # Measured base radius .214785 m; housing top .218 m.
+    base_points=np.array([[.214785,0,.20],[0,.206,.218],[0,0,0.]])
+    outside_base=np.array([[.25,0,.20],[.22,0,.25],[.29,0,.31]])
+    assert Grid.base_mask(base_points).all()
+    assert not Grid.base_mask(outside_base).any()
+    assert Grid.column_mask(np.array([[-.13,-.10,.25]])).all()
     assert Grid.head_mask(returns).all()
     assert not Grid.head_mask(controls).any()
     bases = np.array([[2.,3.,0.,1.,0.,0.,0.],
@@ -23,10 +29,11 @@ def main():
                fingertip_position_base=np.array([[[.3,.02,.7],[.3,-.02,.7]]]*2))
     grid = Grid([0.,0.])
     for base in bases:
-        world = np.vstack((returns,controls)) @ rotation_wxyz(base[3:]).T + base[:3]
+        world = np.vstack((returns,base_points,controls,outside_base)) @ rotation_wxyz(base[3:]).T + base[:3]
         mask = grid.robot_mask(world,obs)
-        assert mask[:len(returns)].all()
-        assert not mask[len(returns):].any()
+        n=len(returns)+len(base_points)
+        assert mask[:n].all()
+        assert not mask[n:].any()
     print("PASS: both robot frames, v4 envelope corners, outside-mask controls")
 
 if __name__ == "__main__":
