@@ -133,10 +133,12 @@ def main():
         if collision and q.HasAPI(UsdPhysics.MeshCollisionAPI):
             approximation=str(UsdPhysics.MeshCollisionAPI(q).GetApproximationAttr().Get())
         mesh=UsdGeom.Mesh(q)
+        counts=mesh.GetFaceVertexCountsAttr().Get()
+        indices=mesh.GetFaceVertexIndicesAttr().Get()
         meshes.append(dict(link=link,component=owner,mesh=str(q.GetPath()),
             visible=visible,collision=collision,collision_approximation=approximation,
-            vertices_m=xyz.tolist(),face_counts=list(map(int,mesh.GetFaceVertexCountsAttr().Get() or [])),
-            face_indices=list(map(int,mesh.GetFaceVertexIndicesAttr().Get() or []))))
+            vertices_m=xyz.tolist(),face_counts=list(map(int,counts if counts is not None else [])),
+            face_indices=list(map(int,indices if indices is not None else []))))
     required={"lift_link","wrist_link","wrist_yaw_link","wrist_pitch_link",
               "wrist_roll_link","gripper_camera_link","gripper_finger_left_link",
               "gripper_finger_right_link","gripper_fingertip_left_link",
