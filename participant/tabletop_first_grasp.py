@@ -25,6 +25,7 @@ class FirstGrasp(DualTabletopPregrasp):
         self.visual_history=[]; self.contact_history=[]; self.transitions=[]
         self.max_tracking_lag=0.; self.last_visual=None
         self.contact_seek_start=None; self.contact_seek_steps=0
+        self.open_gap_reference=None; self.contact_evidence=None
 
     def change(self,phase):
         self.transitions.append(dict(step=self.total,phase=phase))
@@ -77,7 +78,9 @@ class FirstGrasp(DualTabletopPregrasp):
             descent_goal_mesh_m=float(self.table_z+self.contact_clearance),
             contact_strategy="slow bounded contact seeking",
             contact_seek_max_extra_target_m=.012,
-            contact_seek_max_lag_m=.012)
+            contact_seek_max_lag_m=.012,
+            contact_deflection_threshold_m=.002,
+            contact_deflection_table_proximity_m=.002)
         self.reference(obs); self.change("retract")
 
     def estimate_table(self,obs,lower,edge):
@@ -198,15 +201,28 @@ class FirstGrasp(DualTabletopPregrasp):
         if self.phase=="retract":
             a[i,4]=np.clip(4*(self.arm_goal-ctl[1])/1.21,-.08,.08)
             if self.stable.update(abs(ctl[1]-self.arm_goal)<.005 and abs(pending[1])<.01):
+                self.open_gap_reference=float(np.linalg.norm(tips[0]-tips[1]))
+                self.result["open_gap_reference_m"]=self.open_gap_reference
                 self.reference(obs); self.prev_low=low; self.change("descend"); a[i,4]=0
         elif self.phase=="descend":
             speed=(low-self.prev_low)/.05; self.prev_low=low
             if low<table-.012 or pending[0]<-.020 or ctl[0]<self.ref_ctl[0]-.20:
                 self.fail("Descent exceeded compliance/travel budget"); return np.zeros_like(a)
-            contact=(self.contact_seek_start is not None and pending[0]<-.006 and abs(speed)<.004 and low<table+.015)
+            gap=float(np.linalg.norm(tips[0]-tips[1]))
+            deflection=self.open_gap_reference-gap
+            seeking=self.contact_seek_start is not None and not closed[i] and not self.close_sent
+            lift_contact=seeking and pending[0]<-.006 and abs(speed)<.004 and low<table+.015
+            finger_contact=seeking and abs(low-table)<=.002 and deflection>=.002
+            contact=lift_contact or finger_contact
+            self.contact_evidence=dict(lift_compliance=bool(lift_contact),
+                finger_deflection=bool(finger_contact),gap_reduction_m=float(deflection),
+                mesh_clearance_table_m=float(low-table),lift_tracking_lag_m=float(-pending[0]),
+                lower_mesh_speed_m_s=float(speed))
+            self.contact_history[-1].update(self.contact_evidence)
             self.contact_count=self.contact_count+1 if contact else 0
             if self.contact_count>=5:
-                self.result.update(contact_mode="probable_compliance",
+                self.result.update(contact_mode="probable_compliance" if lift_contact else "probable_finger_deflection",
+                    contact_evidence=self.contact_evidence.copy(),
                     contact_lowest_mesh_m=float(low),contact_tip_origins_world_m=tips.tolist(),contact_lag_m=float(pending[0]),
                     contact_mesh_clearance_table_m=float(low-table),contact_mesh_clearance_fabric_m=float(low-surface),
                     contact_seek_steps=self.contact_seek_steps,contact_consecutive_frames=self.contact_count,
