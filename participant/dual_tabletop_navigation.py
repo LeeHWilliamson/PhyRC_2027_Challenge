@@ -52,6 +52,7 @@ class DualTabletopNavigation:
         self.order=[]; self.done=[]; self.path=[]; self.index=0
         self.replans=0; self.history=[]; self.options=[]
         self.scan_robot=0; self.scan_angle=0.; self.last_yaw=None
+        self.last_collision_frames={}
         self.stable=Stable(12)
 
     def change(self,phase):
@@ -72,18 +73,42 @@ class DualTabletopNavigation:
         self.grid=NavigationGrid(np.mean(self.initial[:,:2],axis=0),half=7.)
         self.hit_last_seen=np.full(self.grid.hits.shape,-1000000,dtype=np.int32)
         self.fresh_hit_count=0
+        self.hit_provenance={}
+        self.camera_frames={}
+        self.observation_step=-1
         self.last_yaw=yaw_from_pose(self.initial[0])
         self.change("scan")
 
     def observe_grid(self,obs,reset=False):
         # Grid.observe accumulates hits by default. Capture only this frame,
         # then reconstruct a bounded-lifetime map; coverage remains cumulative.
-        if reset: self.hit_last_seen.fill(-1000000)
+        if reset:
+            self.hit_last_seen.fill(-1000000)
+            self.hit_provenance.clear()
+            self.camera_frames.clear()
         self.grid.hits.fill(False)
         self.grid.observe(obs,self.matrix,self.hfov)
         self.fresh_hit_count=int(self.grid.hits.sum())
         self.hit_last_seen[self.grid.hits]=self.total
         self.grid.hits[:]=(self.total-self.hit_last_seen)<=self.hit_ttl
+        self.observation_step=self.total
+        # Keep the latest supporting pixels for each cell and camera
+        # independently, until that observation's own TTL expires.
+        g=self.grid
+        cells=np.rint((g.obstacle_points[:,:2]-g.origin)/g.res).astype(int)
+        current={}
+        poses=np.asarray(obs["base_pose_world"],float)
+        for point,cell,source in zip(g.obstacle_points,cells,g.obstacle_sources):
+            camera,u,v=map(int,source)
+            key=(int(cell[0]),int(cell[1]),camera)
+            current.setdefault(key,[]).append((point.tolist(),u,v))
+        for key,rows in current.items():
+            self.hit_provenance[key]=(self.total,rows)
+        self.hit_provenance={k:v for k,v in self.hit_provenance.items()
+                             if self.total-v[0]<=self.hit_ttl and g.hits[k[:2]]}
+        self.camera_frames[self.total]=(np.asarray(obs["rgb"])[3:5].copy(),poses.copy())
+        self.camera_frames={k:v for k,v in self.camera_frames.items()
+                            if self.total-k<=self.hit_ttl}
 
     def observe(self,obs,reset=False):
         self.observe_grid(obs,reset=reset)
@@ -217,11 +242,38 @@ class DualTabletopNavigation:
         points=g.obstacle_points
         pc=np.rint((points[:,:2]-g.origin)/g.res).astype(int)
         sources=[p.tolist() for p,q in zip(points,pc) if tuple(q) in contributing]
+        # Attribution is recorded before replanning changes the occupancy map.
+        attributed=[]
+        camera_counts={}
+        for key,(step,rows) in sorted(self.hit_provenance.items()):
+            if key[:2] not in contributing: continue
+            camera=key[2]; observer=camera-3
+            camera_counts[str(camera)]=camera_counts.get(str(camera),0)+len(rows)
+            frame,poses=self.camera_frames[step]
+            for point,u,v in rows:
+                world=np.asarray(point)
+                local=[((world-pose[:3])@rotation_wxyz(pose[3:])).tolist() for pose in poses]
+                attributed.append(dict(camera_index=camera,observing_robot=observer,
+                    observation_step=step,age_steps=self.total-step,pixel_uv=[u,v],
+                    rgb=frame[observer,v,u,:3].tolist(),world_xyz_m=point,
+                    point_in_robot_base_frames_m=local))
+        self.last_collision_frames={}
+        for row in attributed:
+            step=row["observation_step"]; i=row["observing_robot"]
+            key=(step,i)
+            if key not in self.last_collision_frames:
+                self.last_collision_frames[key]=self.camera_frames[step][0][i].copy()
+            im=self.last_collision_frames[key]
+            u,v=row["pixel_uv"]
+            im[max(0,v-2):v+3,max(0,u-2):u+3,:3]=[255,0,255]
         self.history.append(dict(step=self.total,robot=self.robot,reason=reason,
               base_world_xy=start.tolist(),destination_world_xy=np.asarray(dest).tolist(),
               blocked_cells=[list(map(int,c)) for c in blocked],
               raw_contributors=[dict(world_xy=g.world(c).tolist(),
                     age_steps=int(self.total-self.hit_last_seen[c])) for c in sorted(contributing)],
+              obstacle_source_counts_by_camera=camera_counts,
+              obstacle_source_count=len(attributed),
+              obstacle_source_samples=attributed[:300],
               current_supported_points_world_m=sources[:300],
               current_supported_point_count=len(sources),
               start_raw=bool(g.hits[a]) if g.inside(a) else None,
@@ -360,6 +412,13 @@ class DualTabletopNavigation:
     def save_debug_map(self,obs,path):
         if not hasattr(self,"grid"): return
         g=self.grid
+        from pathlib import Path
+        path=Path(path)
+        for (step,i),frame in getattr(self,"last_collision_frames",{}).items():
+            h,w=frame.shape[:2]
+            with path.with_name(f"{path.stem}_obstacle_step{step}_head{i}.ppm").open("wb") as f:
+                f.write(f"P6\n{w} {h}\n255\n".encode())
+                f.write(np.ascontiguousarray(frame[:,:,:3],dtype=np.uint8).tobytes())
         im=np.full((g.n,g.n,3),[52,57,65],np.uint8)
         im[g.seen]=[215,220,225]; im[g.blocked]=[239,174,125]; im[g.hits]=[80,38,35]
         def mark(p,color,r=2):
