@@ -70,7 +70,14 @@ class RobotMaskModel:
         for _,_,lo,hi in self.boxes:
             if lo.shape!=(3,) or hi.shape!=(3,) or not np.isfinite(np.r_[lo,hi]).all() or np.any(lo>hi):
                 raise ValueError("Invalid moving link box")
+        self.reset_monitor()
+
+    def reset_monitor(self):
         self.last_validation = None
+        self.bad_grasp_frames = [0,0]
+        self.warning_frames = [0,0]
+        self.runtime_hold = False
+        self.runtime_frames = 0
 
     @classmethod
     def load(cls, path, padding=.025):
@@ -102,14 +109,39 @@ class RobotMaskModel:
                     fingertip_errors_m=[float(np.linalg.norm(transforms[self.anchors[name]][:3,3]-tip))
                                         for name,tip in zip(ANCHORS[1:],tips)])
 
-    def prepare(self, obs, check=True):
+    def prepare(self, obs, check=True, runtime=False):
         q = np.asarray(obs["joint_position"],float)
         if q.shape!=(2,len(JOINT_NAMES)):
             raise ValueError("Expected public joint_position shape (2,13)")
         transforms = [self.transforms(row) for row in q]
         self.last_validation = [self.validate(t,g,f) for t,g,f in
             zip(transforms,obs["grasp_pose_base"],obs["fingertip_position_base"])]
-        if check:
+        if runtime:
+            # A bad grasp anchor may indicate a bad wrist chain. Do not
+            # widen the entire robot mask or extrapolate an unknown pose.
+            self.runtime_frames += 1
+            for i,v in enumerate(self.last_validation):
+                bad = v["grasp_error_m"]>.025 or v["grasp_orientation_error_deg"]>5.
+                self.bad_grasp_frames[i] = self.bad_grasp_frames[i]+1 if bad else 0
+                if bad or max(v["fingertip_errors_m"])>.025:
+                    self.warning_frames[i] += 1
+                v["grasp_mismatch"] = bool(bad)
+                v["finger_mismatch"] = [bool(e>.025) for e in v["fingertip_errors_m"]]
+                # Only the affected fingertip link gets a measured-origin
+                # correction; its orientation remains the FK approximation.
+                # Do not shift a finger body or enlarge into nearby cloth.
+                v["tip_translation_correction_m"] = [0.,0.]
+                if not bad:
+                    for j,name in enumerate(ANCHORS[1:]):
+                        link=self.anchors[name]
+                        delta=np.asarray(obs["fingertip_position_base"][i,j],float)-transforms[i][link][:3,3]
+                        distance=float(np.linalg.norm(delta))
+                        if .005 < distance <= .05:
+                            transforms[i][link]=transforms[i][link].copy()
+                            transforms[i][link][:3,3]+=delta
+                            v["tip_translation_correction_m"][j]=distance
+            self.runtime_hold = any(v["grasp_mismatch"] for v in self.last_validation)
+        elif check:
             for i,v in enumerate(self.last_validation):
                 if max(v["grasp_error_m"],*v["fingertip_errors_m"])>.025 or v["grasp_orientation_error_deg"]>5.:
                     raise RobotMaskValidationError(f"Robot {i} static FK inconsistent with public pose: {v}")
