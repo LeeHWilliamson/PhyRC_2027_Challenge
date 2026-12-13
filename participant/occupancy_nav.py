@@ -12,6 +12,8 @@ class Grid:
         self.hits=np.zeros((self.n,self.n),bool)
         self.seen=np.zeros_like(self.hits)
         self.blocked=self.hits.copy()
+        self.self_filtered=0
+        self.holder_exclusion=self.hits.copy()
 
     def cell(self,p):
         return tuple(np.rint((np.asarray(p)-self.origin)/self.res).astype(int))
@@ -21,6 +23,30 @@ class Grid:
 
     def inside(self,c):
         return 0<=c[0]<self.n and 0<=c[1]<self.n
+
+    @staticmethod
+    def capsule_mask(p,a,b,radius):
+        delta=b-a
+        t=np.clip((p-a)@delta/max(float(delta@delta),1e-12),0.,1.)
+        return np.linalg.norm(p-a-t[:,None]*delta,axis=1)<=radius
+
+    def robot_mask(self,p,obs):
+        mask=np.zeros(len(p),bool)
+        for j,base in enumerate(obs["base_pose_world"]):
+            r=rotation_wxyz(base[3:])
+            local=(p-base[:3])@r
+            # Approximate base and narrow column, not an infinite XY cylinder.
+            mask|=(np.linalg.norm(local[:,:2],axis=1)<.30)&(local[:,2]<.32)
+            mask|=(np.linalg.norm(local[:,:2],axis=1)<.18)&(local[:,2]>=.32)&(local[:,2]<1.65)
+            grasp=np.asarray(obs["grasp_pose_base"][j,:3])
+            fingers=np.asarray(obs["fingertip_position_base"][j])
+            # Arm telescopes along base X. Use the measured grasp height and
+            # lateral offset; cover wrist and fingers separately.
+            root=np.array([.06,grasp[1],grasp[2]])
+            mask|=self.capsule_mask(local,root,grasp,.095)
+            for finger in fingers:
+                mask|=self.capsule_mask(local,grasp,finger,.065)
+        return mask
 
     def observe(self,obs,matrix,hfov):
         for i in (0,1):
@@ -39,9 +65,9 @@ class Grid:
             p=(p@matrix[:3,:3].T+matrix[:3,3])@r.T+pose[:3]
             # Exclude observations of own robot and garment (the grasp target).
             fabric=(blue_mask(rgb)|gold_mask(rgb))[v,u]
-            valid_body=np.ones(len(p),dtype=bool)
-            for base in obs['base_pose_world']:
-                valid_body &= np.linalg.norm(p[:,:2]-base[:2],axis=1)>.30
+            robot=self.robot_mask(p,obs)
+            self.self_filtered+=int(np.count_nonzero(robot & ~fabric))
+            valid_body=~robot
             obstacle=(p[:,2]>.045)&(p[:,2]<1.65)&valid_body&~fabric
             cells=np.rint((p[:,:2]-self.origin)/self.res).astype(int)
             inside=np.all((cells>=0)&(cells<self.n),axis=1)
@@ -64,19 +90,26 @@ class Grid:
                     out|=b[pad+x:pad+x+n,pad+y:pad+y+n]
         xx,yy=np.ogrid[:n,:n]
         h=(np.asarray(holder)-self.origin)/self.res
-        out|=((xx-h[0])**2+(yy-h[1])**2)<(holder_radius/self.res)**2
+        self.holder_exclusion=((xx-h[0])**2+(yy-h[1])**2)<(holder_radius/self.res)**2
+        out|=self.holder_exclusion
         self.blocked=out
 
     def line(self,a,b):
         return [tuple(q) for q in np.rint(np.linspace(a,b,max(2,int(np.linalg.norm(np.subtract(a,b))*2)+1))).astype(int)]
 
-    def clear(self,a,b):
-        return all(self.inside(c) and not self.blocked[c] for c in self.line(a,b))
+    def clear(self,a,b,escape=False):
+        cells=self.line(a,b)
+        if not all(self.inside(c) for c in cells): return False
+        # Only the current cell may be exempt, and only if inflation (not
+        # a raw hit or the holder exclusion) made it occupied.
+        allow=escape and not self.hits[a] and not self.holder_exclusion[a]
+        if self.blocked[b]: return False
+        return all(not self.blocked[c] or (allow and c==a) for c in cells)
 
     def search(self,start,goals):
         """One Dijkstra search for all candidates, with unknown-cell penalty."""
         start=self.cell(start)
-        if not self.inside(start): return {}
+        if not self.inside(start) or self.hits[start] or self.holder_exclusion[start]: return {}
         # Permit escape from the initial cell only; do not erase obstacles.
         todo={g for g in goals if self.inside(g) and not self.blocked[g]}
         dist={start:0.}; prev={}; queue=[(0.,start)]; found={}
