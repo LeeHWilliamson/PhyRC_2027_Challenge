@@ -24,6 +24,7 @@ class FirstGrasp(DualTabletopPregrasp):
         self.close_sent=False; self.contact_count=0
         self.visual_history=[]; self.contact_history=[]; self.transitions=[]
         self.max_tracking_lag=0.; self.last_visual=None
+        self.contact_seek_start=None; self.contact_seek_steps=0
 
     def change(self,phase):
         self.transitions.append(dict(step=self.total,phase=phase))
@@ -73,7 +74,10 @@ class FirstGrasp(DualTabletopPregrasp):
             self.fail(str(exc)); return
         self.result.update(table_estimate=table_stats,table_surface_m=self.table_z,
             fabric_above_table_m=float(self.surface[i]-self.table_z),
-            descent_goal_mesh_m=float(self.table_z+self.contact_clearance))
+            descent_goal_mesh_m=float(self.table_z+self.contact_clearance),
+            contact_strategy="slow bounded contact seeking",
+            contact_seek_max_extra_target_m=.012,
+            contact_seek_max_lag_m=.012)
         self.reference(obs); self.change("retract")
 
     def estimate_table(self,obs,lower,edge):
@@ -197,19 +201,41 @@ class FirstGrasp(DualTabletopPregrasp):
                 self.reference(obs); self.prev_low=low; self.change("descend"); a[i,4]=0
         elif self.phase=="descend":
             speed=(low-self.prev_low)/.05; self.prev_low=low
-            if low<table-.012 or pending[0]<-.035 or ctl[0]<self.ref_ctl[0]-.20:
+            if low<table-.012 or pending[0]<-.020 or ctl[0]<self.ref_ctl[0]-.20:
                 self.fail("Descent exceeded compliance/travel budget"); return np.zeros_like(a)
-            contact=(pending[0]<-.010 and abs(speed)<.012 and low<table+.015)
+            contact=(self.contact_seek_start is not None and pending[0]<-.006 and abs(speed)<.004 and low<table+.015)
             self.contact_count=self.contact_count+1 if contact else 0
-            ready=abs(low-table-self.contact_clearance)<.003 and abs(pending[0])<.012 and abs(speed)<.012
-            if self.contact_count>=5 or self.stable.update(ready):
-                self.result.update(contact_mode="probable_compliance" if self.contact_count>=5 else "geometric_clearance",
+            if self.contact_count>=5:
+                self.result.update(contact_mode="probable_compliance",
                     contact_lowest_mesh_m=float(low),contact_tip_origins_world_m=tips.tolist(),contact_lag_m=float(pending[0]),
-                    contact_mesh_clearance_table_m=float(low-table),contact_mesh_clearance_fabric_m=float(low-surface))
+                    contact_mesh_clearance_table_m=float(low-table),contact_mesh_clearance_fabric_m=float(low-surface),
+                    contact_seek_steps=self.contact_seek_steps,contact_consecutive_frames=self.contact_count,
+                    contact_seek_extra_target_m=float(self.contact_seek_start-ctl[0]))
                 self.contact_pending=float(pending[0])
                 self.reference(obs); self.insert_start=float(obs["grasp_pose_base"][i,0]); self.change("insert")
-            elif pending[0]>-.018 and not self.contact_count:
-                a[i,3]=bounded_position(table+self.contact_clearance-low,pending[0],1.54,.025,3.)
+            else:
+                # Approach the visual plane first. Then seek physical contact
+                # with a small, bounded extra downward setpoint, rather than
+                # accepting a geometric hover as contact.
+                if self.contact_seek_start is None and low<=table+.012:
+                    self.contact_seek_start=float(ctl[0])
+                    self.result["contact_seek_started_step"]=self.total
+                if self.contact_seek_start is None:
+                    a[i,3]=bounded_position(table+self.contact_clearance-low,pending[0],1.54,.025,3.)
+                else:
+                    self.contact_seek_steps+=1
+                    remaining=.012-(self.contact_seek_start-float(ctl[0]))
+                    # Do not keep pushing when lag appears. Allow a sustained
+                    # stall to be evaluated with no additional command.
+                    if remaining>0 and pending[0]>-.012 and not self.contact_count:
+                        a[i,3]=-min(.005,remaining/(1.54*.05))
+                    if self.contact_seek_steps>=120:
+                        self.fail("No probable table contact within bounded descent")
+                        return np.zeros_like(a)
+                self.result.update(contact_seek_steps=self.contact_seek_steps,
+                    contact_consecutive_frames=self.contact_count,
+                    contact_seek_extra_target_m=(float(self.contact_seek_start-ctl[0])
+                        if self.contact_seek_start is not None else 0.))
         elif self.phase=="insert":
             # Deliberate near-table contact is allowed for fingers only.
             if low<table-.015 or self.contact_pending+pending[0]<-.04 or abs(pending[1])>.04:
