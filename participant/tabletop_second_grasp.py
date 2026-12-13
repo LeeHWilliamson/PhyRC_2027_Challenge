@@ -1,0 +1,207 @@
+"""G3: acquire the remaining supported garment edge after a verified first grasp.
+Public observations and static robot geometry only. No checkpoint-specific targets.
+"""
+import numpy as np
+from tabletop_first_grasp import FirstGrasp
+from geometry import rotation_wxyz, world_to_base
+from controller import bounded_position, Stable
+from hem_perception import estimate_hem
+from occupancy_nav import Grid
+
+class SecondGrasp(FirstGrasp):
+    def reset(self):
+        super().reset()
+        self.aligning=True
+        self.holder=None
+        self.holder_reference=None
+        self.holder_bad=0
+        self.alignment_steps=0
+        self.holder_evidence=None
+
+    def partner_intent_ok(self,obs):
+        return bool(np.asarray(obs["gripper_close_command"]).reshape(2)[1-self.robot])
+
+    def holder_visual(self,obs):
+        j=self.holder
+        tips,mid,_=self.measure(obs,j)
+        p=self.cloth_world(obs)
+        near=p[(np.linalg.norm(p[:,:2]-mid[:2],axis=1)<.095)&
+               (abs(p[:,2]-mid[2])<.09)&(p[:,2]>self.holder_floor+.018)]
+        gap=float(np.linalg.norm(tips[0]-tips[1]))
+        return dict(elevated_near_pixels=len(near),gap_m=gap,
+                    midpoint_world_m=mid.tolist(),
+                    closed=bool(np.asarray(obs["gripper_close_command"]).reshape(2)[j]))
+
+    def holder_ok(self,e):
+        # Same local elevated-fabric proxy as G2, evaluated independently.
+        # Gap and intent alone cannot establish retention.
+        return e["closed"] and e["elevated_near_pixels"]>=8
+
+    def choose_target(self,obs):
+        i=self.robot; j=self.holder
+        _,mid,_=self.measure(obs,i)
+        _,held,_=self.measure(obs,j)
+        pose=obs["base_pose_world"][i]
+        p=self.cloth_world(obs)
+        if len(p)<100: raise ValueError("Insufficient visible blue fabric")
+        candidates=[]
+        for cam in (0,1):
+            try: h=estimate_hem(obs,cam,self.matrix,self.hfov)
+            except (ValueError,np.linalg.LinAlgError): continue
+            if not h["confident"]: continue
+            c=np.asarray(h["center_world_m"])
+            t=np.asarray(h["tangent_world_xy"])
+            inward=np.asarray(h["inward_normal_world_xy"])
+            for sign in (-1,1):
+                target=c+np.r_[sign*t*(h["length_m"]/2-self.inset)+inward*self.inward,0.]
+                near=p[np.linalg.norm(p[:,:2]-target[:2],axis=1)<.045]
+                # Prefer genuinely supported blue cloth, not the lifted fold.
+                near=near[(near[:,2]>=self.holder_floor-.005)&(near[:,2]<=self.holder_floor+.065)]
+                if len(near)<8: continue
+                target[2]=np.median(near[:,2])
+                sep=float(np.linalg.norm(target[:2]-held[:2]))
+                e=world_to_base(target,pose)-world_to_base(mid,pose)
+                arm=float(obs["controller_target"][i,1]+e[0])
+                if sep<.18 or abs(e[1])>.075 or not .10<=arm<=.52: continue
+                # Prefer the opposite supported end, then small lateral correction.
+                score=sep-.5*abs(e[1])
+                candidates.append((score,target,h,sep,arm,len(near)))
+        if not candidates: raise ValueError("No confident reachable supported opposite hem target")
+        score,target,h,sep,arm,count=max(candidates,key=lambda x:x[0])
+        self.result.update(hem=h,opposite_target_separation_m=sep,
+            candidate_count=len(candidates),target_support_points=count,
+            predicted_hover_arm_m=arm)
+        return target
+
+    def initialize(self,obs):
+        closed=np.asarray(obs["gripper_close_command"]).reshape(2).astype(bool)
+        if closed.sum()!=1:
+            self.fail("G3 expects exactly one closed gripper"); return
+        self.holder=int(np.flatnonzero(closed)[0]); self.robot=1-self.holder
+        self.start=np.asarray(obs["base_pose_world"],float).copy()
+        self.original_start=self.start.copy()
+        self.park=self.start.copy()
+        self.transforms=self.model.prepare(obs,runtime=True)
+        self.holder_reference=np.asarray(obs["controller_target"][self.holder,:6],float).copy()
+        p=self.cloth_world(obs)
+        if len(p)<100:
+            self.fail("Insufficient cloth depth for G3"); return
+        # Supported cloth height estimate from lower half of visible blue cloud.
+        self.holder_floor=float(np.quantile(p[:,2],.25))
+        self.holder_evidence=self.holder_visual(obs)
+        if not self.holder_ok(self.holder_evidence):
+            self.fail("First grasp not visually confirmed at G3 entry"); return
+        try: target=self.choose_target(obs)
+        except ValueError as exc:
+            self.fail(str(exc)); return
+        self.targets=[self.measure(obs,k)[1].copy() for k in (0,1)]
+        self.targets[self.robot]=target
+        self.surface=[self.holder_floor,self.holder_floor]
+        self.surface[self.robot]=float(target[2])
+        self.result.update(targets_world_m=[x.tolist() for x in self.targets],
+            surface_m=self.surface,order=[self.holder,self.robot],
+            first_grasp_robot=self.holder,first_grasp_baseline=self.holder_evidence,
+            supported_cloth_reference_m=self.holder_floor)
+        self.grid=Grid(self.start[:,:2].mean(axis=0),half=3.,local_height_aware=True)
+        self.grid.robot_geometry=self.model
+        self.reference(obs)
+        self.change("g3_raise")
+
+    def status(self,obs):
+        if self.phase=="init": self.initialize(obs)
+        if self.phase=="failure": return "failure"
+        if self.aligning: return "running"
+        status=super().status(obs)
+        if status=="success":
+            self.holder_evidence=self.holder_visual(obs)
+            if not self.holder_ok(self.holder_evidence):
+                self.fail("First grasp visual proxy lost at bilateral verification")
+                return "failure"
+        return status
+
+    def __call__(self,obs):
+        a=np.zeros((2,9),np.float32)
+        if self.status(obs)!="running": return a
+        j=self.holder; i=self.robot
+        if not self.partner_intent_ok(obs) or np.max(abs(
+                np.asarray(obs["controller_target"][j,:6])-self.holder_reference))>.02:
+            self.fail("First holder intent or target changed"); return a
+        if np.linalg.norm(obs["base_pose_world"][j,:2]-self.original_start[j,:2])>.035:
+            self.fail("First holder base displaced"); return a
+        self.holder_evidence=self.holder_visual(obs)
+        self.holder_bad=0 if self.holder_ok(self.holder_evidence) else self.holder_bad+1
+        if self.holder_bad>=20:
+            self.fail("First grasp visual proxy absent for 20 frames"); return a
+        if not self.aligning:
+            a=super().__call__(obs)
+            # Zero commands hold the first holder's existing targets, including grip.
+            return a
+        self.total+=1; self.n+=1; self.alignment_steps+=1
+        self.transforms=self.model.prepare(obs,runtime=True)
+        pose=obs["base_pose_world"][i]
+        if bool(np.asarray(obs["gripper_close_command"]).reshape(2)[i]):
+            self.fail("Unexpected second closure during alignment"); return a
+        if (np.linalg.norm(pose[:2]-self.original_start[i,:2])>.09 or
+            abs(pose[2]-self.original_start[i,2])>.025 or
+            rotation_wxyz(pose[3:])[2,2]<.995 or
+            np.linalg.norm(pose[:2]-obs["base_pose_world"][j,:2])<.52):
+            self.fail("G3 alignment base guard"); return a
+        if self.n>350:
+            self.fail("G3 alignment timeout"); return a
+        tips,mid,vertical=self.measure(obs,i)
+        if vertical<.90:
+            self.fail("Expected already rolled second gripper"); return a
+        ctl=np.asarray(obs["controller_target"][i],float)
+        pending=self.pending(obs)
+        low=self.geometry(obs,i)
+        e=world_to_base(self.targets[i],pose)-world_to_base(mid,pose)
+        if self.phase=="g3_raise":
+            err=self.surface[i]+self.hover-low
+            a[i,3]=bounded_position(err,pending[0],1.54,.045,4.)
+            if self.stable.update(abs(err)<.012 and abs(pending[0])<.012):
+                self.reference(obs); self.change("g3_align"); a[i,3]=0
+        elif self.phase=="g3_align":
+            if abs(e[1])>.075:
+                self.fail("G3 lateral correction outside budget"); return a
+            a[i,1]=np.clip(2*e[1],-.035,.035) if abs(e[1])>=.012 else 0.
+            if self.stable.update(abs(e[1])<.012 and np.linalg.norm(obs["base_twist_world"][i,:3])<.02):
+                self.reference(obs); self.change("g3_extend"); a[i,1]=0
+        elif self.phase=="g3_extend":
+            if not .10<=ctl[1]+e[0]-pending[1]<=.52:
+                self.fail("G3 target outside arm workspace"); return a
+            a[i,4]=bounded_position(e[0],pending[1],1.21,.075,4.)
+            if self.stable.update(abs(e[0])<.012 and abs(pending[1])<.012):
+                self.reference(obs); self.change("g3_hover"); a[i,4]=0
+        elif self.phase=="g3_hover":
+            err=self.surface[i]+self.hover-low
+            a[i,3]=bounded_position(err,pending[0],1.54,.045,4.)
+            if self.stable.update(self.ready(obs,i) and abs(pending[0])<.012):
+                # Recheck from current public images after moving the second robot.
+                try: new=self.choose_target(obs)
+                except ValueError as exc:
+                    self.fail(str(exc)); return np.zeros_like(a)
+                if np.linalg.norm(new[:2]-self.targets[i][:2])>.025:
+                    self.fail("Opposite grasp target changed during alignment"); return np.zeros_like(a)
+                self.targets[i]=new; self.surface[i]=float(new[2])
+                self.result.update(targets_world_m=[x.tolist() for x in self.targets],surface_m=self.surface)
+                self.start=np.asarray(obs["base_pose_world"],float).copy()
+                self.aligning=False
+                self.initialize_acquisition(obs)
+                return np.zeros_like(a)
+        if not self.sweep_clear(obs,a):
+            self.refresh(obs)
+            if not self.sweep_clear(obs,a):
+                self.fail("Observed obstruction during G3 alignment"); return np.zeros_like(a)
+        return a
+
+    def diagnostics(self,obs):
+        # G2's diagnostics expect initialized acquisition fields only when targets exist.
+        d=super().diagnostics(obs)
+        d.update(alignment_steps=self.alignment_steps,first_holder=self.holder,
+                 first_holder_visual=self.holder_evidence,
+                 first_holder_missing_frames=self.holder_bad,
+                 bilateral_retention_proxy=self.phase=="success")
+        return d
+
+def make_controller(params):
+    return SecondGrasp(params)
