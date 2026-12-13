@@ -10,7 +10,7 @@ from hem_perception import estimate_hem
 from geometry import rotation_wxyz, yaw_from_pose, wrap_angle
 from controller import Stable
 from navigation_telemetry import NavigationTelemetry
-from robot_mask_model import RobotMaskModel
+from robot_mask_model import RobotMaskModel, RobotMaskValidationError
 
 class NavigationGrid(Grid):
     """Require supported depth returns at all heights during base navigation.
@@ -79,15 +79,15 @@ class DualTabletopNavigation:
             self.fail("Expected retracted arms at start"); return
         self.grid=NavigationGrid(np.mean(self.initial[:,:2],axis=0),half=7.)
         self.grid.robot_geometry=self.robot_geometry
-        try:
-            self.robot_geometry.prepare(obs)
-        except ValueError as exc:
-            self.fail(str(exc)); return
         self.hit_last_seen=np.full(self.grid.hits.shape,-1000000,dtype=np.int32)
         self.fresh_hit_count=0
         self.hit_provenance={}
         self.camera_frames={}
         self.observation_step=-1
+        try:
+            self.robot_geometry.prepare(obs)
+        except RobotMaskValidationError as exc:
+            self.fail(str(exc)); return
         self.last_yaw=yaw_from_pose(self.initial[0])
         self.change("scan")
 
@@ -341,7 +341,11 @@ class DualTabletopNavigation:
             goal=self.path[self.index]
         elif phase=="approach" and self.assignment is not None:
             goal=self.assignment[robot]["goal_world_xy"]
-        a=self._control(obs)
+        try:
+            a=self._control(obs)
+        except RobotMaskValidationError as exc:
+            self.fail(str(exc))
+            a=np.zeros((2,9),np.float32)
         self.telemetry.sample(self.total,phase,robot,goal,obs,a,
                               getattr(self,"grid",None),getattr(self,"observation_step",-1))
         return a
