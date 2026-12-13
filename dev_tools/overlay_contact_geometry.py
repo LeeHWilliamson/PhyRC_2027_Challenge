@@ -25,7 +25,8 @@ def capture_contact(folder,label,obs,c,step,before,after,action):
     tips=c.tips(obs,i)
     j=int(np.argmin(tips[:,2]))
     side=("left","right")[j]
-    names=("gripper_finger_"+side+"_link","gripper_fingertip_"+side+"_link")
+    names=("gripper_finger_"+side+"_link","gripper_fingertip_"+side+"_link",
+           "aruco_fingertip_"+side+"_link")
     boxes=[]
     for link,name,lo,hi in c.physical.boxes:
         if name not in names: continue
