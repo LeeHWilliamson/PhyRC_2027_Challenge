@@ -37,6 +37,16 @@ class Grid:
         t=np.clip((p-a)@delta/max(float(delta@delta),1e-12),0.,1.)
         return np.linalg.norm(p-a-t[:,None]*delta,axis=1)<=radius
 
+    @staticmethod
+    def head_mask(local):
+        # Provisional upper-assembly envelope, not a measured CAD bound.
+        # Stretch 4 datasheet: overall height 1.60 m, base diameter .43 m.
+        # Seed 47 v4 public RGB-D returns on the head: z=1.5388..1.5734 m,
+        # radius=.1803.. .2076 m. Allow modest projection/pose tolerance.
+        # Keep the wider mask confined to the head, not the entire column.
+        return ((local[:,2]>=1.48)&(local[:,2]<=1.65)&
+                (np.linalg.norm(local[:,:2],axis=1)<=.24))
+
     def robot_mask(self,p,obs):
         mask=np.zeros(len(p),bool)
         for j,base in enumerate(obs["base_pose_world"]):
@@ -45,6 +55,7 @@ class Grid:
             # Approximate base and narrow column, not an infinite XY cylinder.
             mask|=(np.linalg.norm(local[:,:2],axis=1)<.30)&(local[:,2]<.32)
             mask|=(np.linalg.norm(local[:,:2],axis=1)<.18)&(local[:,2]>=.32)&(local[:,2]<1.65)
+            mask|=self.head_mask(local)
             grasp=np.asarray(obs["grasp_pose_base"][j,:3])
             fingers=np.asarray(obs["fingertip_position_base"][j])
             # Arm telescopes along base X. Use the measured grasp height and
