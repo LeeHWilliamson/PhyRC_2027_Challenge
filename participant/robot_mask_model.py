@@ -42,6 +42,9 @@ def rigid_inverse(t):
     out[:3,3] = -out[:3,:3] @ t[:3,3]
     return out
 
+class RobotMaskValidationError(ValueError):
+    """Static FK disagrees with measured public robot state."""
+
 class RobotMaskModel:
     def __init__(self, data, padding=.025):
         if data.get("schema") != "stretch_mask_fk_v1":
@@ -109,7 +112,7 @@ class RobotMaskModel:
         if check:
             for i,v in enumerate(self.last_validation):
                 if max(v["grasp_error_m"],*v["fingertip_errors_m"])>.025 or v["grasp_orientation_error_deg"]>5.:
-                    raise ValueError(f"Robot {i} static FK inconsistent with public pose: {v}")
+                    raise RobotMaskValidationError(f"Robot {i} static FK inconsistent with public pose: {v}")
         return transforms
 
     def component_masks(self, local, transforms):
