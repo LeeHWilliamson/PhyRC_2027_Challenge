@@ -21,6 +21,7 @@ class Grid:
         self.elevated_points=np.empty((0,3),float)
         self.unsupported_samples=0
         self.wrist_filtered=0
+        self.robot_geometry=None
 
     def cell(self,p):
         return tuple(np.rint((np.asarray(p)-self.origin)/self.res).astype(int))
@@ -58,7 +59,9 @@ class Grid:
         return ((local[:,2]>=1.48)&(local[:,2]<=1.65)&
                 (np.linalg.norm(local[:,:2],axis=1)<=.24))
 
-    def robot_mask(self,p,obs):
+    def robot_mask(self,p,obs,prepared=None):
+        if self.robot_geometry is not None and prepared is None:
+            prepared=self.robot_geometry.prepare(obs)
         mask=np.zeros(len(p),bool)
         for j,base in enumerate(obs["base_pose_world"]):
             r=rotation_wxyz(base[3:])
@@ -67,6 +70,9 @@ class Grid:
             mask|=self.base_mask(local)
             mask|=self.column_mask(local)
             mask|=self.head_mask(local)
+            if self.robot_geometry is not None:
+                mask|=self.robot_geometry.mask(local,prepared[j])
+                continue
             grasp=np.asarray(obs["grasp_pose_base"][j,:3])
             fingers=np.asarray(obs["fingertip_position_base"][j])
             # Arm telescopes along base X. Use the measured grasp height and
@@ -80,6 +86,7 @@ class Grid:
     def observe(self,obs,matrix,hfov):
         clouds=[]
         provenance=[]
+        prepared=self.robot_geometry.prepare(obs) if self.robot_geometry is not None else None
         for i in (0,1):
             k=i+3
             rgb=obs["rgb"][k]
@@ -96,8 +103,8 @@ class Grid:
             p=(p@matrix[:3,:3].T+matrix[:3,3])@r.T+pose[:3]
             # Exclude observations of own robot and garment (the grasp target).
             fabric=(blue_mask(rgb)|gold_mask(rgb))[v,u]
-            robot=self.robot_mask(p,obs)
-            if self.local_height_aware:
+            robot=self.robot_mask(p,obs,prepared)
+            if self.local_height_aware and self.robot_geometry is None:
                 wrist=np.zeros(len(p),bool)
                 for base,grasp in zip(obs["base_pose_world"],obs["grasp_pose_base"]):
                     local=(p-base[:3])@rotation_wxyz(base[3:])
