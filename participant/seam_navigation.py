@@ -38,6 +38,28 @@ class SeamNavigation(SuspendedGrasp):
         self.change("scan")
         self.last_yaw=yaw_from_pose(self.start)
         self.holder_base=obs["base_pose_world"][self.holder,:2].copy()
+        self.holder_yaw=yaw_from_pose(obs["base_pose_world"][self.holder])
+        self.max_holder_drift=0.
+        self.max_holder_gripper_drift=0.
+
+    def guard_measurements(self,obs):
+        i=self.robot; h=self.holder
+        pose=obs["base_pose_world"][i]
+        hp=obs["base_pose_world"][h]
+        return dict(holder_closed=self.closed(obs,h),helper_closed=self.closed(obs,i),
+                    holder_gripper_drift_m=float(np.linalg.norm(self.mid(obs,h)-self.holder_mid)),
+                    holder_base_drift_m=float(np.linalg.norm(hp[:2]-self.holder_base)),
+                    holder_yaw_error_deg=float(np.degrees(wrap_angle(self.holder_yaw-yaw_from_pose(hp)))),
+                    helper_elevation_change_m=float(abs(pose[2]-self.start[2])),
+                    helper_tilt_deg=float(np.degrees(np.arccos(np.clip(rotation_wxyz(pose[3:])[2,2],-1.,1.)))),
+                    base_separation_m=float(np.linalg.norm(pose[:2]-hp[:2])))
+
+    def hold_position(self,obs,a):
+        h=self.holder; pose=obs["base_pose_world"][h]
+        e=world_to_base(np.r_[self.holder_base,pose[2]],pose)[:2]
+        # Small proportional correction, no arm motion or change of grasp.
+        a[h,:2]=np.clip(2.0*e,-.025,.025)
+        a[h,2]=np.clip(1.2*wrap_angle(self.holder_yaw-yaw_from_pose(pose)),-.015,.015)
 
     def generate(self,obs):
         p=self.points(obs,blue_mask); g=self.points(obs,gold_mask)
@@ -139,12 +161,22 @@ class SeamNavigation(SuspendedGrasp):
         self.total+=1; self.n+=1
         sep=float(np.linalg.norm(pose[:2]-obs["base_pose_world"][self.holder,:2]))
         self.closest=min(self.closest,sep)
-        if (not self.closed(obs,self.holder) or self.closed(obs,i)
-            or np.linalg.norm(self.mid(obs,self.holder)-self.holder_mid)>.05
-            or np.linalg.norm(obs["base_pose_world"][self.holder,:2]-self.holder_base)>.035
-            or abs(pose[2]-self.start[2])>.025 or rotation_wxyz(pose[3:])[2,2]<.995
-            or sep<.405):
-            self.fail("Holder, gripper, base tilt or proximity guard"); return a
+        g=self.guard_measurements(obs)
+        self.max_holder_drift=max(self.max_holder_drift,g["holder_base_drift_m"])
+        self.max_holder_gripper_drift=max(self.max_holder_gripper_drift,g["holder_gripper_drift_m"])
+        failures=[]
+        if not g["holder_closed"]: failures.append("holder gripper opened")
+        if g["helper_closed"]: failures.append("helper gripper closed")
+        if g["holder_gripper_drift_m"]>.05: failures.append("holder gripper drift > 50 mm")
+        if g["holder_base_drift_m"]>.035: failures.append("holder base drift > 35 mm")
+        if g["helper_elevation_change_m"]>.025: failures.append("helper elevation change > 25 mm")
+        if rotation_wxyz(pose[3:])[2,2]<.995: failures.append("helper base tilt")
+        if sep<.405: failures.append("base separation < 405 mm")
+        if failures:
+            self.result["triggered_guards"]=failures
+            self.result["guard_at_failure"]=g
+            self.fail("; ".join(failures)); return a
+        self.hold_position(obs,a)
         if self.phase=="scan":
             yaw=yaw_from_pose(pose)
             self.scan_angle+=abs(wrap_angle(yaw-self.last_yaw)); self.last_yaw=yaw
@@ -198,7 +230,7 @@ class SeamNavigation(SuspendedGrasp):
                 if not self.grid.clear(self.grid.cell(pose[:2]),self.grid.cell(self.goal)):
                     self.replan(); return a
             arrived=self.drive(obs,a,self.goal,self.yaw,.05)
-            if self.stable.update(arrived and self.valid_arrival(obs)):
+            if self.stable.update(arrived and self.valid_arrival(obs) and np.linalg.norm(obs["base_twist_world"][self.holder,:3])<.025):
                 self.change("success"); a[:,:8]=0
             elif self.n>400: self.fail("Final approach timeout")
         return a
@@ -212,6 +244,10 @@ class SeamNavigation(SuspendedGrasp):
             d.update(map_hits=int(self.grid.hits.sum()),map_seen=int(self.grid.seen.sum()),
                      map_blocked=int(self.grid.blocked.sum()),
                      grid_origin_world_xy=self.grid.origin.tolist(),grid_resolution_m=self.grid.res)
+        if hasattr(self,"holder_yaw"):
+            d.update(guard_measurements=self.guard_measurements(obs),
+                     max_holder_base_drift_m=self.max_holder_drift,
+                     max_holder_gripper_drift_m=self.max_holder_gripper_drift)
         if self.selected is not None:
             pose=obs["base_pose_world"][self.robot]
             d.update(goal_error_m=float(np.linalg.norm(pose[:2]-self.goal)),
