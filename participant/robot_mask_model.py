@@ -1,0 +1,126 @@
+"""Robot-only forward kinematics and moving link-local mesh AABBs.
+
+Runtime dependencies: NumPy, public joint/base/grasp/fingertip observations,
+and a constant JSON exported from the published Stretch asset. No USD,
+simulator, scene state, object geometry, or seed input at inference.
+"""
+import hashlib
+import json
+from pathlib import Path
+import numpy as np
+from geometry import rotation_wxyz
+
+# Public DATA.md joint order; export records this exact order.
+JOINT_NAMES = (
+    "wheel_0_joint", "wheel_1_joint", "wheel_2_joint", "lift_joint",
+    "arm_l1_joint", "arm_l2_joint", "arm_l3_joint", "arm_l4_joint",
+    "wrist_yaw_joint", "wrist_pitch_joint", "wrist_roll_joint",
+    "gripper_finger_left_joint", "gripper_finger_right_joint",
+)
+ANCHORS = ("grasp_center_link", "gripper_fingertip_left_link",
+           "gripper_fingertip_right_link")
+
+def joint_motion(kind, axis, q):
+    m = np.eye(4)
+    if kind == "fixed":
+        return m
+    a = np.eye(3)["XYZ".index(axis)]
+    if kind == "prismatic":
+        m[:3, 3] = a * q
+    elif kind == "revolute":
+        # Right-handed Rodrigues rotation, q in public radians.
+        x,y,z = a
+        k = np.array([[0,-z,y],[z,0,-x],[-y,x,0]])
+        m[:3,:3] += np.sin(q)*k + (1-np.cos(q))*(k@k)
+    else:
+        raise ValueError("Unsupported joint: "+str(kind))
+    return m
+
+def rigid_inverse(t):
+    out = np.eye(4)
+    out[:3,:3] = t[:3,:3].T
+    out[:3,3] = -out[:3,:3] @ t[:3,3]
+    return out
+
+class RobotMaskModel:
+    def __init__(self, data, padding=.025):
+        if data.get("schema") != "stretch_mask_fk_v1":
+            raise ValueError("Invalid static robot mask schema")
+        if tuple(data["joint_names"]) != JOINT_NAMES:
+            raise ValueError("Robot mask joint order differs from public DATA.md")
+        self.root = data["root"]
+        self.padding = float(padding)
+        if not np.isfinite(self.padding) or not 0 <= self.padding <= .05:
+            raise ValueError("Robot mask padding must be 0..0.05 m")
+        self.source = data.get("asset_sha256")
+        self.edges = []
+        for e in data["tree"]:
+            self.edges.append((e["parent"],e["child"],e["kind"],e["axis"],
+                JOINT_NAMES.index(e["joint"]) if e["kind"]!="fixed" else None,
+                np.asarray(e["frame0"],float),np.asarray(e["frame1_inverse"],float),
+                bool(e["reverse"])))
+        self.boxes = [(b["link"],b["component"],np.asarray(b["lo"],float)-self.padding,
+                       np.asarray(b["hi"],float)+self.padding) for b in data["boxes"]]
+        self.anchors = dict(data["anchors"])
+        if set(self.anchors)!=set(ANCHORS) or not self.boxes:
+            raise ValueError("Missing public anchors or moving component boxes")
+        for _,_,lo,hi in self.boxes:
+            if lo.shape!=(3,) or hi.shape!=(3,) or not np.isfinite(np.r_[lo,hi]).all() or np.any(lo>hi):
+                raise ValueError("Invalid moving link box")
+        self.last_validation = None
+
+    @classmethod
+    def load(cls, path, padding=.025):
+        raw = Path(path).read_bytes()
+        model = cls(json.loads(raw), padding)
+        model.model_sha256 = hashlib.sha256(raw).hexdigest()
+        return model
+
+    def transforms(self, q):
+        q = np.asarray(q,float)
+        if q.shape!=(len(JOINT_NAMES),) or not np.isfinite(q).all():
+            raise ValueError("Expected 13 finite public measured joints per robot")
+        out = {self.root:np.eye(4)}
+        for parent,child,kind,axis,index,f0,f1i,reverse in self.edges:
+            t = f0 @ joint_motion(kind,axis,0. if index is None else q[index]) @ f1i
+            out[child] = out[parent] @ (rigid_inverse(t) if reverse else t)
+        return out
+
+    def validate(self, transforms, grasp, fingertips):
+        actual = np.asarray(grasp,float)
+        tips = np.asarray(fingertips,float)
+        if actual.shape!=(7,) or tips.shape!=(2,3) or not np.isfinite(np.r_[actual,tips.ravel()]).all():
+            raise ValueError("Expected public grasp pose and two fingertip origins")
+        g = transforms[self.anchors[ANCHORS[0]]]
+        r = rotation_wxyz(actual[3:])
+        angle = float(np.degrees(np.arccos(np.clip((np.trace(g[:3,:3].T@r)-1)/2,-1,1))))
+        return dict(grasp_error_m=float(np.linalg.norm(g[:3,3]-actual[:3])),
+                    grasp_orientation_error_deg=angle,
+                    fingertip_errors_m=[float(np.linalg.norm(transforms[self.anchors[name]][:3,3]-tip))
+                                        for name,tip in zip(ANCHORS[1:],tips)])
+
+    def prepare(self, obs, check=True):
+        q = np.asarray(obs["joint_position"],float)
+        if q.shape!=(2,len(JOINT_NAMES)):
+            raise ValueError("Expected public joint_position shape (2,13)")
+        transforms = [self.transforms(row) for row in q]
+        self.last_validation = [self.validate(t,g,f) for t,g,f in
+            zip(transforms,obs["grasp_pose_base"],obs["fingertip_position_base"])]
+        if check:
+            for i,v in enumerate(self.last_validation):
+                if max(v["grasp_error_m"],*v["fingertip_errors_m"])>.025 or v["grasp_orientation_error_deg"]>5.:
+                    raise ValueError(f"Robot {i} static FK inconsistent with public pose: {v}")
+        return transforms
+
+    def component_masks(self, local, transforms):
+        """Yield per-component membership, in each moving link's own frame."""
+        for link,name,lo,hi in self.boxes:
+            t=transforms[link]
+            xyz=(local-t[:3,3])@t[:3,:3]
+            yield name, np.all((xyz>=lo)&(xyz<=hi),axis=1)
+
+    def mask(self, local, transforms):
+        result=np.zeros(len(local),bool)
+        for _,inside in self.component_masks(local,transforms):
+            result|=inside
+        return result
