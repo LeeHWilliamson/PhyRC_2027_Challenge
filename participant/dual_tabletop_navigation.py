@@ -374,7 +374,7 @@ class DualTabletopNavigation:
                 mark(c["goal_world_xy"],[30,210,80])
                 mark(c["target_world_m"][:2],[255,70,200])
         for i,p in enumerate(obs["base_pose_world"]):
-            mark(p[:2],[15,45,240] if i==0 else [120,20,180],3)
+            mark(p[:2],[15,45,240] if i==0 else [120,20,180],0)
         im=np.repeat(np.repeat(im.transpose(1,0,2)[::-1],3,0),3,1)
         with open(path,"wb") as f:
             f.write(("P6\n%d %d\n255\n"%(im.shape[1],im.shape[0])).encode())
