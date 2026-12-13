@@ -180,3 +180,22 @@ PARAMS=$(python3 -c 'import json; d=json.load(open("output/dev_calibration/head_
   --settle-steps 20 --debug-views --debug-size 512 --log-every 20 \
   --save-success --save-failure
 ```
+
+
+## 12. G1 success; G2 first supported grasp
+
+G1 succeeded from v6 seed-47 checkpoint (runner report seed field 0 is restore default, not new layout): 563 ticks, 28.15 sim s, 371.94 wall s, settled success. Both grippers open and vertical, r0/r1 target XY errors 9.24/4.41 mm, estimated lower finger clearances 88.23/88.28 mm, commanded arm extension .3918/.4538 m. No FK warnings or sweep rejections. Local fabric height difference ~19.8 mm appears plausible from Lee's visual inspection. Cumulative navigation + G1 111.35 sim seconds. Checkpoint output/experiments/dual_tabletop_pregrasp_v1/trial_0000/slot_stage.npz. Offline overlay tool dev_tools/overlay_grasp_targets.py projects targets and measured tip midpoints into saved head images.
+
+G2 controller participant/tabletop_first_grasp.py reestimates hem and insertion edge from public observations, retracts robot 1 to 25 mm before edge, descends with lower finger mesh clearance and compliance feedback, advances to roughly original hover extension while commanding closure after measured insertion, holds, raises 35 mm and retracts 35 mm to test local retention while shirt remains mostly supported. Robot 0 stays open and stationary. FK disagreements logged, not terminal on their own. Nonfinger predictive sweep checks retained; intended finger contact during descent/insertion exempt from that approximate check. Visual success proxy requires elevated blue points near gripper and remaining low fabric; not attachment or true support proof. Inspect screenshots, false-positive/negative possible. Thresholds provisional; no local execution yet. No changes to successful G1 or navigation.
+
+```bash
+git pull origin dual-tabletop-pickup
+PARAMS=$(python3 -c 'import json; d=json.load(open("output/dev_calibration/head_camera.json")); d["robot_mask_model_path"]="/output/dev_calibration/robot_mask_model.json"; print(json.dumps(d,separators=(",",":")))')
+./run.sh python /project/dev_tools/stage_runner.py \
+  --slot /output/experiments/dual_tabletop_pregrasp_v1/trial_0000/slot_stage.npz \
+  --controller /project/participant/tabletop_first_grasp.py \
+  --output /output/experiments/tabletop_first_grasp_v1 \
+  --params "$PARAMS" --repeats 1 --steps 2200 \
+  --settle-steps 20 --debug-views --debug-size 512 --log-every 10 \
+  --save-success --save-failure
+```
