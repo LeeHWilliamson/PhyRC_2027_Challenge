@@ -1,0 +1,310 @@
+"""Sequential two-robot tabletop navigation, using public RGB-D and poses.
+
+Both bases approach opposite hem endpoints along the hem tangent. No grasp,
+lift or release is performed. The planner evaluates both assignments and
+both execution orders, including the first robot's eventual parked pose.
+"""
+import numpy as np
+from occupancy_nav import Grid
+from hem_perception import estimate_hem
+from geometry import rotation_wxyz, yaw_from_pose, wrap_angle
+from controller import Stable
+
+class DualTabletopNavigation:
+    def __init__(self,params):
+        self.matrix=np.asarray(params["head_base_from_optical"],float)
+        self.hfov=float(params.get("horizontal_fov_deg",70.))
+        self.clearance=float(params.get("navigation_clearance_m",.26))
+        self.standoff=float(params.get("side_standoff_m",.83))
+        self.inset=float(params.get("grasp_inset_m",.045))
+        self.hem_offset=float(params.get("grasp_above_hem_m",.045))
+        self.reset()
+
+    def reset(self):
+        self.phase="init"; self.n=0; self.total=0; self.result={}
+        self.hem=None; self.hem_score=0.; self.assignment=None
+        self.order=[]; self.done=[]; self.path=[]; self.index=0
+        self.replans=0; self.history=[]; self.options=[]
+        self.scan_robot=0; self.scan_angle=0.; self.last_yaw=None
+        self.stable=Stable(12)
+
+    def change(self,phase):
+        self.phase=phase; self.n=0; self.stable=Stable(12)
+
+    def fail(self,reason):
+        self.result.update(reason=reason,failed_phase=self.phase)
+        self.change("failure")
+
+    def initialize(self,obs):
+        self.initial=np.asarray(obs["base_pose_world"],float).copy()
+        self.park=self.initial.copy()
+        self.ctl=np.asarray(obs["controller_target"],float).copy()
+        if np.any(obs["gripper_close_command"]):
+            self.fail("Expected both grippers open"); return
+        if np.any(self.ctl[:,1]>.025):
+            self.fail("Expected retracted arms at start"); return
+        self.grid=Grid(np.mean(self.initial[:,:2],axis=0),half=7.)
+        self.last_yaw=yaw_from_pose(self.initial[0])
+        self.change("scan")
+
+    def observe(self,obs):
+        self.grid.observe(obs,self.matrix,self.hfov)
+        for i in (0,1):
+            try:
+                h=estimate_hem(obs,i,self.matrix,self.hfov)
+            except (ValueError,np.linalg.LinAlgError):
+                continue
+            if not h["confident"]: continue
+            # Prefer long, well-observed hem rather than partial detections.
+            score=h["length_m"]*h["blue_inside_fraction"]
+            if score>self.hem_score:
+                self.hem=h; self.hem_score=score
+
+    def generate(self,obs):
+        h=self.hem
+        c=np.asarray(h["center_world_m"],float)
+        t=np.asarray(h["tangent_world_xy"],float)
+        t/=np.linalg.norm(t)
+        # Stable side numbering, independent of PCA sign.
+        if t[0]<0 or (abs(t[0])<1e-6 and t[1]<0): t=-t
+        inward=np.asarray(h["inward_normal_world_xy"],float)
+        inward/=np.linalg.norm(inward)
+        self.targets=[]; self.goals={}
+        for side in (-1,1):
+            out=side*t
+            target=c.copy()
+            target[:2]+=out*(h["length_m"]/2-self.inset)+inward*self.hem_offset
+            target[2]=h["surface_m"]
+            self.targets.append(target.tolist())
+            yaw=float(np.arctan2(-out[1],-out[0]))
+            left=np.array([np.sin(yaw)*-1,np.cos(yaw)])
+            for i in (0,1):
+                # Gripper is laterally offset from base center; account for
+                # measured fingertip midpoint rather than centering the base.
+                y=float(np.mean(obs["fingertip_position_base"][i],axis=0)[1])
+                goal=target[:2]+self.standoff*out-y*left
+                stage=goal+.25*out
+                self.goals[i,side]=dict(side=side,robot=i,target_world_m=target.tolist(),
+                    goal_world_xy=goal.tolist(),stage_world_xy=stage.tolist(),yaw=yaw)
+
+    def route(self,start,candidate,other):
+        g=self.grid
+        g.inflate(self.clearance,other,max(.48,2*self.clearance))
+        goal=np.asarray(candidate["goal_world_xy"])
+        stage=np.asarray(candidate["stage_world_xy"])
+        a,b=g.cell(stage),g.cell(goal)
+        if not g.clear(a,b): return None
+        paths=g.search(start,[a])
+        if a not in paths: return None
+        cost,path=paths[a]
+        # Keep short segments and check diagonals before simplifying.
+        short=[]; k=0
+        while k<len(path)-1:
+            j=min(k+5,len(path)-1)
+            while j>k+1 and not g.clear(g.cell(path[k]),g.cell(path[j]),escape=(k==0)):
+                j-=1
+            short.append(np.asarray(path[j])); k=j
+        if not short or np.linalg.norm(short[-1]-stage)>.001: short.append(stage)
+        return float(cost+np.linalg.norm(stage-goal)),short
+
+    def allocate(self,obs):
+        self.generate(obs)
+        poses=obs["base_pose_world"][:,:2]
+        self.options=[]; best=None
+        for side0 in (-1,1):
+            assignment=[self.goals[0,side0],self.goals[1,-side0]]
+            for first in (0,1):
+                second=1-first
+                r0=self.route(poses[first],assignment[first],poses[second])
+                r1=self.route(poses[second],assignment[second],assignment[first]["goal_world_xy"])
+                entry=dict(sides=[side0,-side0],order=[first,second],
+                           first_cost_m=r0[0] if r0 else None,
+                           second_cost_m=r1[0] if r1 else None)
+                self.options.append(entry)
+                if r0 is None or r1 is None: continue
+                score=r0[0]+r1[0]
+                entry["combined_cost_m"]=score
+                # Prefer shorter first leg only when total costs tie.
+                key=(score,r0[0])
+                if best is None or key<best[0]:
+                    best=(key,assignment,[first,second],r0)
+        if best is None: return False
+        _,self.assignment,self.order,r0=best
+        self.robot=self.order[0]
+        self.install(r0)
+        return True
+
+    def install(self,route):
+        self.path=route[1]; self.index=0
+        self.best_distance=float("inf"); self.last_progress=self.total
+        self.history.append(dict(step=self.total,robot=self.robot,
+            path_world_xy=[p.tolist() for p in self.path]))
+        self.change("navigate")
+
+    def refresh(self,obs):
+        self.grid.observe(obs,self.matrix,self.hfov)
+        self.grid.inflate(self.clearance,obs["base_pose_world"][1-self.robot,:2],
+                          max(.48,2*self.clearance))
+
+    def plan_current(self,obs):
+        self.refresh(obs)
+        r=self.route(obs["base_pose_world"][self.robot,:2],self.assignment[self.robot],
+                     obs["base_pose_world"][1-self.robot,:2])
+        if r is None: return False
+        self.install(r); return True
+
+    def replan(self,obs,reason):
+        self.replans+=1
+        self.history.append(dict(step=self.total,robot=self.robot,reason=reason,
+              base_world_xy=obs["base_pose_world"][self.robot,:2].tolist()))
+        if self.replans>5 or not self.plan_current(obs):
+            self.fail("Cannot replan: "+reason)
+
+    def hold(self,obs,a,i):
+        pose=obs["base_pose_world"][i]
+        r=rotation_wxyz(pose[3:])
+        e=r.T@np.r_[self.park[i,:2]-pose[:2],0.]
+        a[i,:2]=np.clip(2.*e[:2],-.025,.025)
+        a[i,2]=np.clip(1.2*wrap_angle(yaw_from_pose(self.park[i])-yaw_from_pose(pose)),-.015,.015)
+
+    def drive(self,obs,a,i,goal,limit):
+        pose=obs["base_pose_world"][i]
+        e=rotation_wxyz(pose[3:]).T@np.r_[np.asarray(goal)-pose[:2],0.]
+        a[i,:2]=np.clip(2.5*e[:2],-limit,limit)
+
+    def errors(self,obs,i):
+        p=obs["base_pose_world"][i]; goal=self.assignment[i]
+        return (float(np.linalg.norm(p[:2]-goal["goal_world_xy"])),
+                float(abs(wrap_angle(goal["yaw"]-yaw_from_pose(p)))),
+                float(np.linalg.norm(obs["base_twist_world"][i,:3])))
+
+    def arrived(self,obs,i):
+        d,y,s=self.errors(obs,i)
+        return d<.035 and y<.045 and s<.02
+
+    def guard(self,obs):
+        p=obs["base_pose_world"]
+        if np.any(obs["gripper_close_command"]): self.fail("Unexpected closed gripper")
+        elif np.linalg.norm(p[0,:2]-p[1,:2])<.43: self.fail("Robot separation guard")
+        elif np.max(abs(p[:,2]-self.initial[:,2]))>.025: self.fail("Base elevation guard")
+        elif any(rotation_wxyz(q[3:])[2,2]<.995 for q in p): self.fail("Base tilt guard")
+        elif np.max(abs(obs["controller_target"][:,:5]-self.ctl[:,:5]))>.025:
+            self.fail("Unexpected manipulation target change")
+        return self.phase!="failure"
+
+    def status(self,obs):
+        if self.phase=="init": self.initialize(obs)
+        if self.phase=="success" and not all(self.arrived(obs,i) for i in (0,1)):
+            self.fail("Arrival lost during settling")
+        return self.phase if self.phase in ("success","failure") else "running"
+
+    def __call__(self,obs):
+        a=np.zeros((2,9),np.float32)
+        if self.status(obs)!="running" or not self.guard(obs): return a
+        self.total+=1; self.n+=1
+        p=obs["base_pose_world"]
+        if self.phase=="scan":
+            i=self.scan_robot; self.hold(obs,a,1-i)
+            yaw=yaw_from_pose(p[i])
+            self.scan_angle+=abs(wrap_angle(yaw-self.last_yaw)); self.last_yaw=yaw
+            if self.n%10==1: self.observe(obs)
+            if self.scan_angle>=2*np.pi-.10:
+                self.park[i]=p[i].copy()
+                if i==0:
+                    self.scan_robot=1; self.scan_angle=0.; self.last_yaw=yaw_from_pose(p[1])
+                elif self.hem is None: self.fail("No confident tabletop hem after both scans")
+                else: self.change("allocate")
+            else: a[i,2]=.18
+            if self.n>1000: self.fail("Scan timeout")
+        elif self.phase=="allocate":
+            self.observe(obs)
+            if not self.allocate(obs): self.fail("No feasible two-robot assignment and execution order")
+        elif self.phase in ("navigate","orient","approach","verify"):
+            i=self.robot; other=1-i; self.hold(obs,a,other)
+            candidate=self.assignment[i]
+            if self.n%20==1: self.refresh(obs)
+            if self.phase=="navigate":
+                goal=self.path[self.index]
+                distance=float(np.linalg.norm(p[i,:2]-goal))
+                if distance<self.best_distance-.01:
+                    self.best_distance=distance; self.last_progress=self.total
+                if distance<.035:
+                    self.index+=1; self.best_distance=float("inf"); self.last_progress=self.total
+                    if self.index>=len(self.path): self.change("orient")
+                elif not self.grid.clear(self.grid.cell(p[i,:2]),self.grid.cell(goal),escape=True):
+                    self.replan(obs,"Waypoint blocked")
+                elif self.total-self.last_progress>120: self.replan(obs,"Waypoint stalled")
+                else: self.drive(obs,a,i,goal,.15)
+            elif self.phase=="orient":
+                error=wrap_angle(candidate["yaw"]-yaw_from_pose(p[i]))
+                if self.stable.update(abs(error)<.035 and np.linalg.norm(obs["base_twist_world"][i,:3])<.02):
+                    self.change("approach")
+                else: a[i,2]=np.clip(1.2*error,-.15,.15)
+                if self.n>500: self.fail("Orientation timeout")
+            elif self.phase=="approach":
+                goal=np.asarray(candidate["goal_world_xy"])
+                d,y,s=self.errors(obs,i)
+                cell=self.grid.cell(p[i,:2])
+                safe=self.grid.inside(cell) and not self.grid.hits[cell] and not self.grid.holder_exclusion[cell]
+                if d<.025 and y<.04 and safe: self.change("verify")
+                elif not self.grid.clear(cell,self.grid.cell(goal),escape=True):
+                    self.replan(obs,"Final approach blocked")
+                else:
+                    self.drive(obs,a,i,goal,.06)
+                    a[i,2]=np.clip(1.2*wrap_angle(candidate["yaw"]-yaw_from_pose(p[i])),-.08,.08)
+                if self.n>400: self.fail("Final approach timeout")
+            elif self.phase=="verify":
+                if self.stable.update(self.arrived(obs,i)):
+                    self.done.append(i); self.park[i]=p[i].copy()
+                    if len(self.done)==2:
+                        self.change("verify_both")
+                    else:
+                        self.robot=self.order[1]
+                        if not self.plan_current(obs): self.fail("Second route blocked after first arrival")
+                elif self.n>100: self.replan(obs,"Arrival unstable")
+        elif self.phase=="verify_both":
+            for i in (0,1): self.hold(obs,a,i)
+            if self.stable.update(all(self.arrived(obs,i) for i in (0,1))):
+                self.change("success"); a[:]=0
+            elif self.n>120: self.fail("Both arrivals did not stabilize")
+        if self.total>5000: self.fail("Navigation step budget exceeded")
+        if self.phase=="failure": a[:]=0
+        return a
+
+    def diagnostics(self,obs):
+        d=dict(self.result,phase=self.phase,steps=self.total,hem=self.hem,
+               assignment=self.assignment,order=self.order,completed_robots=self.done,
+               allocation_options=self.options,replans=self.replans,history=self.history,
+               active_robot=getattr(self,"robot",None),waypoint_index=self.index)
+        if self.assignment is not None:
+            d["errors_by_robot"]=[dict(position_m=e[0],yaw_deg=float(np.degrees(e[1])),speed_m_s=e[2])
+                                  for e in (self.errors(obs,0),self.errors(obs,1))]
+        if hasattr(self,"grid"):
+            d.update(map_hits=int(self.grid.hits.sum()),map_seen=int(self.grid.seen.sum()))
+        return d
+
+    def save_debug_map(self,obs,path):
+        if not hasattr(self,"grid"): return
+        g=self.grid
+        im=np.full((g.n,g.n,3),[52,57,65],np.uint8)
+        im[g.seen]=[215,220,225]; im[g.blocked]=[239,174,125]; im[g.hits]=[80,38,35]
+        def mark(p,color,r=2):
+            x,y=g.cell(p)
+            if g.inside((x,y)):
+                im[max(0,x-r):min(g.n,x+r+1),max(0,y-r):min(g.n,y+r+1)]=color
+        for a,b in zip(self.path[:-1],self.path[1:]):
+            for c in g.line(g.cell(a),g.cell(b)):
+                if g.inside(c): im[c]=[30,155,230]
+        if self.assignment:
+            for c in self.assignment:
+                mark(c["goal_world_xy"],[30,210,80])
+                mark(c["target_world_m"][:2],[255,70,200])
+        for i,p in enumerate(obs["base_pose_world"]):
+            mark(p[:2],[15,45,240] if i==0 else [120,20,180],3)
+        im=np.repeat(np.repeat(im.transpose(1,0,2)[::-1],3,0),3,1)
+        with open(path,"wb") as f:
+            f.write(("P6\n%d %d\n255\n"%(im.shape[1],im.shape[0])).encode())
+            f.write(im.tobytes())
+
+def make_controller(params):
+    return DualTabletopNavigation(params)
