@@ -21,8 +21,8 @@ class NavigationGrid(Grid):
     def __init__(self,center,half=7.):
         super().__init__(center,half=half,local_height_aware=True)
 
-    def observe(self,obs,matrix,hfov):
-        super().observe(obs,matrix,hfov)
+    def observe(self,obs,matrix,hfov,prepared=None):
+        super().observe(obs,matrix,hfov,prepared)
         c=np.rint((self.obstacle_points[:,:2]-self.origin)/self.res).astype(int)
         self.hits[c[:,0],c[:,1]]=True
 
@@ -60,6 +60,11 @@ class DualTabletopNavigation:
         self.scan_robot=0; self.scan_angle=0.; self.last_yaw=None
         self.last_collision_frames={}
         self.telemetry=NavigationTelemetry()
+        self.robot_geometry.reset_monitor()
+        self.mask_transforms=None
+        self.mask_hold_steps=0
+        self.mask_hold_events=[]
+        self.mask_hold_limit=40
         self.stable=Stable(12)
 
     def change(self,phase):
@@ -85,7 +90,7 @@ class DualTabletopNavigation:
         self.camera_frames={}
         self.observation_step=-1
         try:
-            self.robot_geometry.prepare(obs)
+            self.mask_transforms=self.robot_geometry.prepare(obs)
         except RobotMaskValidationError as exc:
             self.fail(str(exc)); return
         self.last_yaw=yaw_from_pose(self.initial[0])
@@ -99,7 +104,7 @@ class DualTabletopNavigation:
             self.hit_provenance.clear()
             self.camera_frames.clear()
         self.grid.hits.fill(False)
-        self.grid.observe(obs,self.matrix,self.hfov)
+        self.grid.observe(obs,self.matrix,self.hfov,self.mask_transforms)
         self.fresh_hit_count=int(self.grid.hits.sum())
         self.hit_last_seen[self.grid.hits]=self.total
         self.grid.hits[:]=(self.total-self.hit_last_seen)<=self.hit_ttl
@@ -353,7 +358,28 @@ class DualTabletopNavigation:
     def _control(self,obs):
         a=np.zeros((2,9),np.float32)
         if self.status(obs)!="running" or not self.guard(obs): return a
-        self.total+=1; self.n+=1
+        self.total+=1
+        self.mask_transforms=self.robot_geometry.prepare(obs,runtime=True)
+        if self.robot_geometry.runtime_hold:
+            if self.mask_hold_steps==0:
+                self.mask_hold_events.append(dict(step=self.total,event="hold_started",
+                    phase=self.phase,validation=self.robot_geometry.last_validation))
+            self.mask_hold_steps+=1
+            if self.mask_hold_steps>=self.mask_hold_limit:
+                self.fail("Persistent grasp FK disagreement during navigation hold")
+            # No map update, movement, or phase progression with invalid geometry.
+            return a
+        if self.mask_hold_steps:
+            self.mask_hold_events.append(dict(step=self.total,event="hold_recovered",
+                duration_steps=self.mask_hold_steps,phase=self.phase))
+            self.mask_hold_steps=0
+            self.stable=Stable(12)
+            # Refresh before driving again, including after a short pause.
+            if self.phase in ("navigate","orient","approach","verify","verify_both"):
+                self.refresh(obs)
+            elif self.phase=="scan":
+                self.observe(obs)
+        self.n+=1
         p=obs["base_pose_world"]
         if self.phase=="scan":
             i=self.scan_robot; self.hold(obs,a,1-i)
@@ -432,7 +458,11 @@ class DualTabletopNavigation:
         d["navigation_telemetry"]=self.telemetry.summary()
         d["robot_mask"]=dict(mode="articulated_link_boxes",asset_sha256=self.robot_geometry.source,
             model_sha256=self.robot_geometry.model_sha256,padding_m=self.robot_geometry.padding,
-            moving_box_count=len(self.robot_geometry.boxes),public_pose_validation=self.robot_geometry.last_validation)
+            moving_box_count=len(self.robot_geometry.boxes),public_pose_validation=self.robot_geometry.last_validation,
+            runtime_warning_frames=self.robot_geometry.warning_frames,
+            consecutive_grasp_mismatch_frames=self.robot_geometry.bad_grasp_frames,
+            runtime_frames=self.robot_geometry.runtime_frames,hold_steps=self.mask_hold_steps,
+            hold_events=self.mask_hold_events,hold_limit_steps=self.mask_hold_limit)
         if self.assignment is not None:
             d["errors_by_robot"]=[dict(position_m=e[0],yaw_deg=float(np.degrees(e[1])),speed_m_s=e[2])
                                   for e in (self.errors(obs,0),self.errors(obs,1))]
