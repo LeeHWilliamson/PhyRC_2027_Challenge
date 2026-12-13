@@ -29,6 +29,7 @@ class SeamNavigation(SuspendedGrasp):
         self.last_yaw=None
         self.selected=None
         self.min_clearance=None
+        self.observed_candidates=[]
 
     def initialize(self,obs):
         super().initialize(obs)
@@ -73,7 +74,8 @@ class SeamNavigation(SuspendedGrasp):
 
     def plan(self,obs):
         self.update_map(obs)
-        self.candidates=self.generate(obs)
+        fresh=self.generate(obs)
+        self.candidates=fresh or [dict(c) for c in self.observed_candidates]
         start=obs["base_pose_world"][self.robot,:2]
         goals=[]
         for c in self.candidates:
@@ -146,7 +148,10 @@ class SeamNavigation(SuspendedGrasp):
         if self.phase=="scan":
             yaw=yaw_from_pose(pose)
             self.scan_angle+=abs(wrap_angle(yaw-self.last_yaw)); self.last_yaw=yaw
-            if self.n%10==1: self.update_map(obs)
+            if self.n%10==1:
+                self.update_map(obs)
+                fresh=self.generate(obs)
+                if fresh: self.observed_candidates=fresh
             if self.scan_angle>=2*np.pi-.15 or self.n>=self.scan_steps:
                 self.change("plan")
             else: a[i,2]=.16
@@ -205,7 +210,8 @@ class SeamNavigation(SuspendedGrasp):
                  path_world_xy=[p.tolist() for p in self.path],waypoint_index=self.index)
         if hasattr(self,"grid"):
             d.update(map_hits=int(self.grid.hits.sum()),map_seen=int(self.grid.seen.sum()),
-                     map_blocked=int(self.grid.blocked.sum()))
+                     map_blocked=int(self.grid.blocked.sum()),
+                     grid_origin_world_xy=self.grid.origin.tolist(),grid_resolution_m=self.grid.res)
         if self.selected is not None:
             pose=obs["base_pose_world"][self.robot]
             d.update(goal_error_m=float(np.linalg.norm(pose[:2]-self.goal)),
