@@ -30,6 +30,8 @@ class SeamNavigation(SuspendedGrasp):
         self.selected=None
         self.min_clearance=None
         self.observed_candidates=[]
+        self.replan_history=[]
+        self.plan_history=[]
 
     def initialize(self,obs):
         super().initialize(obs)
@@ -41,6 +43,7 @@ class SeamNavigation(SuspendedGrasp):
         self.holder_yaw=yaw_from_pose(obs["base_pose_world"][self.holder])
         self.max_holder_drift=0.
         self.max_holder_gripper_drift=0.
+        self.travel_height=float(np.mean(obs['fingertip_position_base'][self.robot],axis=0)[2])
 
     def guard_measurements(self,obs):
         i=self.robot; h=self.holder
@@ -130,6 +133,7 @@ class SeamNavigation(SuspendedGrasp):
         self.path.append(self.stage_goal)
         self.index=0
         self.best_distance=None; self.last_progress=self.total
+        self.plan_history.append(dict(step=self.total,candidate=dict(self.selected),path_world_xy=[p.tolist() for p in self.path]))
         self.change("navigate")
         return True
 
@@ -148,10 +152,55 @@ class SeamNavigation(SuspendedGrasp):
             self.fail("Arrival geometry lost during settle")
         return self.phase if self.phase in ("success","failure") else "running"
 
-    def replan(self):
+    def replan(self,obs,reason,destination):
+        pose=obs["base_pose_world"][self.robot]
+        cell=self.grid.cell(pose[:2])
+        dest=self.grid.cell(destination)
+        inside=self.grid.inside(cell)
+        self.replan_history.append(dict(step=self.total,phase=self.phase,reason=reason,
+             base_world_xy=pose[:2].tolist(),destination_world_xy=np.asarray(destination).tolist(),
+             start_blocked=bool(self.grid.blocked[cell]) if inside else None,
+             start_raw_hit=bool(self.grid.hits[cell]) if inside else None,
+             start_holder_exclusion=bool(self.grid.holder_exclusion[cell]) if inside else None,
+             blocked_segment_cells=[list(c) for c in self.grid.line(cell,dest) if self.grid.inside(c) and self.grid.blocked[c]],
+             candidate=dict(self.selected) if self.selected is not None else None))
         self.replans+=1
-        if self.replans>self.max_replans: self.fail("Replanning budget exhausted")
+        if self.replans>self.max_replans:
+            self.fail("Replanning budget exhausted: "+reason)
+        elif abs(float(np.mean(obs["fingertip_position_base"][self.robot],axis=0)[2])-self.travel_height)>.025:
+            self.reference(obs)
+            self.change("lower_for_replan")
         else: self.change("plan")
+
+    def save_debug_map(self,obs,path):
+        # Called only by the local debug harness. PPM requires no extra dependencies.
+        if not hasattr(self,"grid"): return
+        g=self.grid
+        im=np.full((g.n,g.n,3),[52,57,65],dtype=np.uint8)
+        im[g.seen]=[215,220,225]
+        im[g.blocked]=[239,174,125]
+        im[g.holder_exclusion]=[185,135,210]
+        im[g.hits]=[80,38,35]
+        def mark(p,color,r=1):
+            x,y=g.cell(p)
+            if g.inside((x,y)):
+                im[max(0,x-r):min(g.n,x+r+1),max(0,y-r):min(g.n,y+r+1)]=color
+        for a,b in zip(self.path[:-1],self.path[1:]):
+            for c in g.line(g.cell(a),g.cell(b)):
+                if g.inside(c): im[c]=[30,155,230]
+        if self.path and self.index<len(self.path):
+            mark(self.path[self.index],[255,230,0],2)
+        if self.selected is not None:
+            mark(self.goal,[30,210,80],2)
+            mark(self.stage_goal,[30,170,130],2)
+            mark(self.target[:2],[255,70,200],2)
+        for j,p in enumerate(obs["base_pose_world"]):
+            mark(p[:2],[15,45,240] if j==self.robot else [120,20,180],3)
+        # World +X right, +Y up.
+        im=np.repeat(np.repeat(im.transpose(1,0,2)[::-1],3,axis=0),3,axis=1)
+        with open(path,"wb") as f:
+            f.write(f"P6\\n{im.shape[1]} {im.shape[0]}\\n255\\n".replace("\\n","\n").encode())
+            f.write(im.tobytes())
 
     def __call__(self,obs):
         a=np.zeros((2,9),np.float32)
@@ -192,14 +241,14 @@ class SeamNavigation(SuspendedGrasp):
         elif self.phase=="navigate":
             if self.n%20==1:
                 self.update_map(obs)
-                if not self.grid.clear(self.grid.cell(pose[:2]),self.grid.cell(self.path[self.index])):
-                    self.replan(); return a
+                if not self.grid.clear(self.grid.cell(pose[:2]),self.grid.cell(self.path[self.index]),escape=True):
+                    self.replan(obs,"waypoint segment blocked",self.path[self.index]); return a
             goal=self.path[self.index]
             delta=goal-pose[:2]; distance=float(np.linalg.norm(delta))
             if self.best_distance is None or distance<self.best_distance-.01:
                 self.best_distance=distance; self.last_progress=self.total
             if self.total-self.last_progress>100:
-                self.replan(); return a
+                self.replan(obs,"waypoint progress stalled",goal); return a
             if distance<.035:
                 self.index+=1; self.best_distance=None; self.last_progress=self.total
                 if self.index>=len(self.path):
@@ -207,6 +256,14 @@ class SeamNavigation(SuspendedGrasp):
             else:
                 e=world_to_base(np.r_[goal,pose[2]],pose)[:2]
                 a[i,:2]=np.clip(2.5*e,-.12,.12)
+        elif self.phase=="lower_for_replan":
+            local=np.mean(obs["fingertip_position_base"][i],axis=0)
+            ctl=obs["controller_target"][i]
+            err=self.travel_height-local[2]
+            pending=ctl[0]-self.ref_ctl[0]-(local[2]-self.ref_local[2])
+            a[i,3]=bounded_position(err,pending,1.54,.12,4.)
+            if self.stable.update(abs(err)<.018 and abs(pending)<.018): self.change("plan")
+            elif self.n>400: self.fail("Travel posture recovery timeout")
         elif self.phase=="orient":
             ctl=obs["controller_target"][i]
             err=wrap_angle(self.yaw-yaw_from_pose(pose))
@@ -228,7 +285,7 @@ class SeamNavigation(SuspendedGrasp):
             if self.n%10==1:
                 self.update_map(obs)
                 if not self.grid.clear(self.grid.cell(pose[:2]),self.grid.cell(self.goal)):
-                    self.replan(); return a
+                    self.replan(obs,"final approach segment blocked",self.goal); return a
             arrived=self.drive(obs,a,self.goal,self.yaw,.05)
             if self.stable.update(arrived and self.valid_arrival(obs) and np.linalg.norm(obs["base_twist_world"][self.holder,:3])<.025):
                 self.change("success"); a[:,:8]=0
@@ -237,11 +294,11 @@ class SeamNavigation(SuspendedGrasp):
 
     def diagnostics(self,obs):
         d=super().diagnostics(obs)
-        d.update(replans=self.replans,scan_deg=float(np.degrees(self.scan_angle)),
+        d.update(replans=self.replans,replan_history=self.replan_history,plan_history=self.plan_history,scan_deg=float(np.degrees(self.scan_angle)),
                  selected_candidate=self.selected,candidates=self.candidates,
                  path_world_xy=[p.tolist() for p in self.path],waypoint_index=self.index)
         if hasattr(self,"grid"):
-            d.update(map_hits=int(self.grid.hits.sum()),map_seen=int(self.grid.seen.sum()),
+            d.update(self_filtered_samples=self.grid.self_filtered,map_hits=int(self.grid.hits.sum()),map_seen=int(self.grid.seen.sum()),
                      map_blocked=int(self.grid.blocked.sum()),
                      grid_origin_world_xy=self.grid.origin.tolist(),grid_resolution_m=self.grid.res)
         if hasattr(self,"holder_yaw"):
