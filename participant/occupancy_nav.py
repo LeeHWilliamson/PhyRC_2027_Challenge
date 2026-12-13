@@ -121,6 +121,7 @@ class Grid:
         """Approximate swept column/arm envelope against supported depth points.
         Does not certify unobserved space or exact mesh collision clearance.
         """
+        self.last_sweep_collision=None
         p=self.obstacle_points
         if not len(p): return True
         pose=obs["base_pose_world"][robot]
@@ -132,16 +133,20 @@ class Grid:
         for t in np.linspace(0,1,max(3,int(np.ceil((np.linalg.norm(shift)+abs(lift_delta)+abs(extension_delta))/.02))+1)):
             local=(p-pose[:3]-t*shift)@r
             # Column moves with base only; use measured height range.
-            if np.any((np.linalg.norm(local[:,:2],axis=1)<.18)&(local[:,2]>=.32)&(local[:,2]<1.65)):
-                return False
             dz=np.array([0.,0.,t*lift_delta])
             dg=dz+np.array([t*extension_delta,0.,0.])
-            if np.any(self.capsule_mask(local,root+dz,g+dg,.095)):
-                return False
-            if np.any(np.linalg.norm(local-g-dg,axis=1)<.12):
-                return False
-            for finger in tips:
-                if np.any(self.capsule_mask(local,g+dg,finger+dg,.065)):
+            masks=(
+                ("column",(np.linalg.norm(local[:,:2],axis=1)<.18)&(local[:,2]>=.32)&(local[:,2]<1.65)),
+                ("arm",self.capsule_mask(local,root+dz,g+dg,.095)),
+                ("wrist",np.linalg.norm(local-g-dg,axis=1)<.12),
+                ("finger_0",self.capsule_mask(local,g+dg,tips[0]+dg,.065)),
+                ("finger_1",self.capsule_mask(local,g+dg,tips[1]+dg,.065)))
+            for name,mask in masks:
+                if np.any(mask):
+                    self.last_sweep_collision=dict(component=name,fraction=float(t),
+                        point_count=int(mask.sum()),points_world_m=p[mask].tolist(),
+                        base_shift_world_m=shift.tolist(),lift_delta_m=float(lift_delta),
+                        extension_delta_m=float(extension_delta))
                     return False
         return True
 
