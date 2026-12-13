@@ -103,14 +103,15 @@ def main():
             matches=[q for q in prims if q.GetName()==name and q.IsA(UsdGeom.Xformable)]
         if len(matches)!=1: raise RuntimeError("Ambiguous public anchor "+name)
         anchors[name]=ensure_frame(matches[0].GetPath())
-    boxes=[]
+    boxes=[]; meshes=[]
     static={"base_footprint","base_link","mast_link","head_link",
             "wheel_0_link","wheel_1_link","wheel_2_link","camera_center_link"}
     for q in prims:
         if not q.IsA(UsdGeom.Mesh): continue
         im=UsdGeom.Imageable(q)
-        if str(im.ComputeVisibility())=="invisible" or str(im.ComputePurpose()) not in ("default","render","proxy"):
-            continue
+        visible=str(im.ComputeVisibility())!="invisible" and str(im.ComputePurpose()) in ("default","render","proxy")
+        collision=q.HasAPI(UsdPhysics.CollisionAPI) and UsdPhysics.CollisionAPI(q).GetCollisionEnabledAttr().Get() is not False
+        if not visible and not collision: continue
         parts=str(q.GetPath()).split("/")
         owner=parts[len(str(root).split("/"))]
         if owner in static: continue
@@ -125,8 +126,17 @@ def main():
         xyz=np.asarray(raw,float)
         xyz=(xyz@t[:3,:3].T+t[:3,3])*units
         if not np.isfinite(xyz).all(): raise RuntimeError("Nonfinite mesh "+str(q.GetPath()))
-        boxes.append(dict(link=link,component=owner,mesh=str(q.GetPath()),
-                          lo=xyz.min(axis=0).tolist(),hi=xyz.max(axis=0).tolist()))
+        if visible:
+            boxes.append(dict(link=link,component=owner,mesh=str(q.GetPath()),
+                              lo=xyz.min(axis=0).tolist(),hi=xyz.max(axis=0).tolist()))
+        approximation=None
+        if collision and q.HasAPI(UsdPhysics.MeshCollisionAPI):
+            approximation=str(UsdPhysics.MeshCollisionAPI(q).GetApproximationAttr().Get())
+        mesh=UsdGeom.Mesh(q)
+        meshes.append(dict(link=link,component=owner,mesh=str(q.GetPath()),
+            visible=visible,collision=collision,collision_approximation=approximation,
+            vertices_m=xyz.tolist(),face_counts=list(map(int,mesh.GetFaceVertexCountsAttr().Get() or [])),
+            face_indices=list(map(int,mesh.GetFaceVertexIndicesAttr().Get() or []))))
     required={"lift_link","wrist_link","wrist_yaw_link","wrist_pitch_link",
               "wrist_roll_link","gripper_camera_link","gripper_finger_left_link",
               "gripper_finger_right_link","gripper_fingertip_left_link",
@@ -138,13 +148,14 @@ def main():
         raise RuntimeError("Missing moving public joints: "+str(sorted(set(JOINT_NAMES[3:])-active)))
     data=dict(schema="stretch_mask_fk_v1",asset_sha256=hashlib.sha256(args.asset.read_bytes()).hexdigest(),
               source=str(args.asset),root=root_path,joint_names=list(JOINT_NAMES),
-              tree=tree,anchors=anchors,boxes=boxes,meters_per_unit=units,
+              tree=tree,anchors=anchors,boxes=boxes,meshes=meshes,meters_per_unit=units,
               note="Static robot-only link boxes and USD joint frames. Validate against public measured poses before use.")
     model=RobotMaskModel(data)
     model.transforms(np.zeros(len(JOINT_NAMES)))
     args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(json.dumps(data,indent=2,allow_nan=False)+"\n")
     print(f"Exported {len(tree)} links, {len(boxes)} moving mesh boxes: {args.output}",flush=True)
+    print("Mesh inventory:", [(m["component"],len(m["vertices_m"]),m["visible"],m["collision"],m["collision_approximation"]) for m in meshes],flush=True)
     print("Components:",sorted({b["component"] for b in boxes}),flush=True)
 
 if __name__=="__main__":
