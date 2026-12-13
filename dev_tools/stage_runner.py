@@ -114,15 +114,14 @@ def trial(env, module, params, args, folder, index):
                 controller.save_debug_map(obs, debug_folder / f"{label}_occupancy.ppm")
             if views is None:
                 return
-            hem = getattr(controller, "hem", None)
             selected = args.debug_robot
             if selected is None:
                 selected = getattr(controller, "robot", None)
             if selected in (0, 1):
-                views.capture(debug_folder, label, obs, int(selected), hem=hem)
+                views.capture(debug_folder, label, obs, int(selected))
             else:
                 for robot in (0, 1):
-                    views.capture(debug_folder, label, obs, robot, hem=hem)
+                    views.capture(debug_folder, label, obs, robot)
         last_phase = None
         initial_t = float(obs["simulation_time_s"])
         trace = (folder / "trace.jsonl").open("w", buffering=1)
