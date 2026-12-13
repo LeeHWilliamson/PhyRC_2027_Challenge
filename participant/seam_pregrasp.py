@@ -19,7 +19,7 @@ class SeamPregrasp(SuspendedGrasp):
         if self.phase=="failure": return
         self.holder_pose=obs["base_pose_world"][self.holder].copy()
         self.yaw0=yaw_from_pose(self.start)
-        self.grid=Grid(self.start[:2],half=2.)
+        self.grid=Grid(self.start[:2],half=2.,local_height_aware=True)
         self.target=None
         self.goal=None
         self.roll_goal=float(obs["controller_target"][self.robot,4]+np.pi/2)
@@ -111,6 +111,8 @@ class SeamPregrasp(SuspendedGrasp):
                     self.result.update(lateral_destination_world_xy=dest.tolist(),
                         lateral_blocked_cells=[[int(v) for v in q] for q in self.grid.line(c,d) if self.grid.inside(q) and self.grid.blocked[q]])
                     self.fail("Lateral correction blocked by local occupancy"); return a
+                if not self.grid.swept_arm_clear(obs,i,np.r_[dest-pose[:2],0.]):
+                    self.fail("Lateral correction intersects supported elevated obstacle"); return a
                 a[i,1]=np.clip(2.5*e[1],-.045,.045)
             if self.stable.update(abs(e[1])<.015 and np.linalg.norm(obs["base_twist_world"][i,:3])<.02):
                 self.reference(obs); self.change("extend")
@@ -119,6 +121,11 @@ class SeamPregrasp(SuspendedGrasp):
             pending=ctl[:2]-self.ref_ctl[:2]-np.array([local[2]-self.ref_local[2],local[0]-self.ref_local[0]])
             if abs(e[1])>.025 or np.max(abs(pending))>.045:
                 self.fail("Pregrasp tracking or lateral error"); return a
+            if self.n%10==1:
+                self.grid.observe(obs,self.matrix,70.)
+            # Check the swept lift/extension envelope before issuing commands.
+            if not self.grid.swept_arm_clear(obs,i,np.zeros(3),float(e[2]),float(e[0])):
+                self.fail("Pregrasp extension intersects supported obstacle"); return a
             a[i,3]=bounded_position(e[2],pending[0],1.54,.045,4.)
             a[i,4]=bounded_position(e[0],pending[1],1.21,.045,4.)
             if self.stable.update(np.linalg.norm(e[[0,2]])<.012 and np.linalg.norm(pending)<.015):
@@ -135,7 +142,11 @@ class SeamPregrasp(SuspendedGrasp):
             d.update(vertical_fingertip_fraction=self.vertical(obs),
                 wrist_roll_target_rad=float(obs["controller_target"][self.robot,4]),
                 helper_travel_m=float(np.linalg.norm(obs["base_pose_world"][self.robot,:2]-self.start[:2])),
-                holder_drift_m=float(np.linalg.norm(obs["base_pose_world"][self.holder,:2]-self.holder_pose[:2])))
+                holder_drift_m=float(np.linalg.norm(obs["base_pose_world"][self.holder,:2]-self.holder_pose[:2])),
+                local_base_hit_cells=int(self.grid.hits.sum()),
+                local_elevated_points=int(len(self.grid.elevated_points)),
+                local_unsupported_samples=self.grid.unsupported_samples,
+                local_wrist_filtered=self.grid.wrist_filtered)
         if getattr(self,"goal",None) is not None:
             pose=obs["base_pose_world"][self.robot]
             local=np.mean(obs["fingertip_position_base"][self.robot],axis=0)
