@@ -159,3 +159,24 @@ Update this file after meaningful experimental results, not every small edit.
 
 ### Runtime validation refinement
 Strict initial/offline anchor validation remains (2.5 cm, 5 deg). During dual navigation, FK is checked each policy tick and reused for any map refresh in that tick. Isolated fingertip deviations are warning-only; measured fingertip origin offsets >5 mm and <=5 cm translate only the corresponding fingertip link box when the grasp anchor is valid. Orientation and finger-body geometry remain FK approximations; larger offsets are logged, not corrected. A grasp anchor disagreement pauses both robots with zero commands, skips occupancy updates and phase progression, resumes with a fresh map when valid, and fails after 40 consecutive held ticks (2 simulated seconds). Existing guards remain. Report includes warning counts, latest component errors, hold events and duration. These thresholds are provisional, not validated under garment loading. Only dual navigation uses this runtime behavior; manipulation integration remains future work. Synthetic regression expanded; local execution still required. Existing exporter, offline v5 validator and v6 commands are unchanged.
+
+
+## 11. V6 navigation success; G1 open pregrasp (current next action)
+
+V5 offline regression passed: published model 22 moving boxes, 25 mm padding; all four wrist-associated obstacle points rejected (legacy 0/4). Initial/final public grasp/fingertip position errors <0.4 micrometre; orientation <0.00003 deg. Model SHA256 5aa0588c5b6d54c314a23d291b406676f049d321e4bc3a349aa10a6f63fa49b1.
+
+Seed 47 v6 SUCCESS, both positioned and settled; 1664 ticks / 83.2 simulated seconds / 1076.17 wall seconds. Zero replans, stall events, runtime geometry warnings or holds. Final position errors r0 2.47 cm, r1 2.58 cm; yaw errors 0.031 and 0.023 deg. Success checkpoint output/experiments/dual_tabletop_navigation_v6/trial_0000/slot_stage.npz. Deliberate base lateral offset compensates for off-center grippers. Freeze navigation for now; Lee explicitly chose manipulation development rather than additional seed trials. Generalization remains untested.
+
+New participant/dual_tabletop_pregrasp.py (G1 only): restore the v6 checkpoint in development; reestimate hem and nearby blue surface using both public head RGB-D cameras, assign closest opposing endpoints, sequentially raise/roll/align/extend/hover robot 1 then robot 0, both open. Uses measured fingertips for feedback, articulated unpadded finger mesh box lower bounds for approximate clearance, and supported nonfabric depth plus short predictive moving-box checks. Default hover is 9 cm above estimated cloth surface at lowest finger box bound; 4.5 cm hem inset/inward offset inherited from navigation. No grasp, descent to contact, or lift of fabric. Runtime FK discrepancy is warning-only here; no automatic pause/termination on mismatch alone. Physical clearance/travel guards and convergence limits remain. Sweep is approximate, not complete collision detection; partner guard base-only. Code committed but not executed locally. Do not use checkpoint contents, report, seed or privileged geometry as policy inputs. Next G2: first acquisition using vertical fingers, approach from near edge, close during insertion, slight retract while cloth remains table-supported; reobserve second target for G3, then G4 cooperative lift.
+
+```bash
+git pull origin dual-tabletop-pickup
+PARAMS=$(python3 -c 'import json; d=json.load(open("output/dev_calibration/head_camera.json")); d["robot_mask_model_path"]="/output/dev_calibration/robot_mask_model.json"; print(json.dumps(d,separators=(",",":")))')
+./run.sh python /project/dev_tools/stage_runner.py \
+  --slot /output/experiments/dual_tabletop_navigation_v6/trial_0000/slot_stage.npz \
+  --controller /project/participant/dual_tabletop_pregrasp.py \
+  --output /output/experiments/dual_tabletop_pregrasp_v1 \
+  --params "$PARAMS" --repeats 1 --steps 3200 \
+  --settle-steps 20 --debug-views --debug-size 512 --log-every 20 \
+  --save-success --save-failure
+```
