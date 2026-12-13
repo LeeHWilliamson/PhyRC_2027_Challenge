@@ -38,8 +38,19 @@ class Grid:
         return np.linalg.norm(p-a-t[:,None]*delta,axis=1)<=radius
 
     @staticmethod
+    def base_mask(local):
+        # Published USD: housing z=.028.. .218 m; wheels reach radius .21479 m.
+        return ((np.linalg.norm(local[:,:2],axis=1)<=.24)&
+                (local[:,2]>=-.02)&(local[:,2]<=.24))
+
+    @staticmethod
+    def column_mask(local):
+        return ((np.linalg.norm(local[:,:2],axis=1)<.18)&
+                (local[:,2]>=.24)&(local[:,2]<1.65))
+
+    @staticmethod
     def head_mask(local):
-        # Provisional upper-assembly envelope, not a measured CAD bound.
+        # Published USD mesh audit: radius .211446 m, z=1.499225..1.599205 m.
         # Stretch 4 datasheet: overall height 1.60 m, base diameter .43 m.
         # Seed 47 v4 public RGB-D returns on the head: z=1.5388..1.5734 m,
         # radius=.1803.. .2076 m. Allow modest projection/pose tolerance.
@@ -53,8 +64,8 @@ class Grid:
             r=rotation_wxyz(base[3:])
             local=(p-base[:3])@r
             # Approximate base and narrow column, not an infinite XY cylinder.
-            mask|=(np.linalg.norm(local[:,:2],axis=1)<.30)&(local[:,2]<.32)
-            mask|=(np.linalg.norm(local[:,:2],axis=1)<.18)&(local[:,2]>=.32)&(local[:,2]<1.65)
+            mask|=self.base_mask(local)
+            mask|=self.column_mask(local)
             mask|=self.head_mask(local)
             grasp=np.asarray(obs["grasp_pose_base"][j,:3])
             fingers=np.asarray(obs["fingertip_position_base"][j])
@@ -154,7 +165,8 @@ class Grid:
             dz=np.array([0.,0.,t*lift_delta])
             dg=dz+np.array([t*extension_delta,0.,0.])
             masks=(
-                ("column",(np.linalg.norm(local[:,:2],axis=1)<.18)&(local[:,2]>=.32)&(local[:,2]<1.65)),
+                ("column",self.column_mask(local)),
+                ("head",self.head_mask(local)),
                 ("arm",self.capsule_mask(local,root+dz,g+dg,.095)),
                 ("wrist",np.linalg.norm(local-g-dg,axis=1)<.12),
                 ("finger_0",self.capsule_mask(local,g+dg,tips[0]+dg,.065)),
