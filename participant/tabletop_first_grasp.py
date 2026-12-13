@@ -11,11 +11,12 @@ from perception import blue_mask, gold_mask
 
 class FirstGrasp(DualTabletopPregrasp):
     def __init__(self,params):
-        self.edge_gap=float(params.get("edge_gap_m",.025))
+        self.edge_gap=float(params.get("edge_gap_m",.055))
+        self.deflection_threshold=float(params.get("contact_deflection_m",.015))
         self.pull=float(params.get("retention_pull_m",.035))
         self.probe=float(params.get("retention_lift_m",.035))
         self.contact_clearance=float(params.get("contact_clearance_m",.003))
-        if not .015<=self.edge_gap<=.04 or not .02<=self.pull<=.05 or not .02<=self.probe<=.05 or not 0<=self.contact_clearance<=.01:
+        if not .015<=self.edge_gap<=.09 or not .005<=self.deflection_threshold<=.03 or not .02<=self.pull<=.05 or not .02<=self.probe<=.05 or not 0<=self.contact_clearance<=.01:
             raise ValueError("Invalid G2 parameters")
         super().__init__(params)
 
@@ -28,7 +29,7 @@ class FirstGrasp(DualTabletopPregrasp):
         self.open_gap_reference=None; self.contact_evidence=None
         self.recovery_events=[]; self.recovery_count=0; self.retention_retry=False
         self.recovery_resume=None; self.recovery_reason=None; self.recovery_goal=None
-        self.seek_progress_step=0; self.seek_best_low=None; self.table_reobserved=False
+        self.seek_progress_step=0; self.seek_best_low=None; self.seek_best_deflection=0.; self.table_reobserved=False
         self.pressure_reference=None; self.clearance_warning_step=-100
 
     def change(self,phase):
@@ -94,8 +95,9 @@ class FirstGrasp(DualTabletopPregrasp):
             contact_seek_max_extra_target_m=None,
             contact_seek_stall_timeout_s=3.,
             contact_seek_max_lag_m=.012,
-            contact_deflection_threshold_m=.002,
-            contact_deflection_table_proximity_m=.002)
+            contact_deflection_threshold_m=self.deflection_threshold,
+            contact_deflection_table_proximity_m=None,
+            edge_gap_m=self.edge_gap)
         self.reference(obs); self.change("retract")
 
     def lower_finger_bounds(self,obs):
@@ -106,7 +108,8 @@ class FirstGrasp(DualTabletopPregrasp):
         # Public tip order is validated against model anchors. Select the
         # lower side by actual world height, not by fixed left/right identity.
         side=("left","right")[j]
-        names=("gripper_finger_"+side+"_link","gripper_fingertip_"+side+"_link")
+        names=("gripper_finger_"+side+"_link","gripper_fingertip_"+side+"_link",
+               "aruco_fingertip_"+side+"_link")
         corners=[]; components=[]
         for link,name,lo,hi in self.physical.boxes:
             if name not in names: continue
@@ -267,7 +270,9 @@ class FirstGrasp(DualTabletopPregrasp):
                 mesh_clearance_above_table_m=float(low-table),mesh_clearance_above_fabric_m=float(low-surface),
                 lower_tip_edge_penetration_m=float(lower[0]-self.edge_x),
                 lower_tip_base_m=lower.tolist(),close_command_sent=bool(self.close_sent),
-                measured_close_intent=bool(closed[i]),fingertip_origin_distance_m=float(np.linalg.norm(tips[0]-tips[1]))))
+                measured_close_intent=bool(closed[i]),fingertip_origin_distance_m=float(np.linalg.norm(tips[0]-tips[1])),
+                finger_joint_positions_rad=np.asarray(obs["joint_position"][i,11:13]).tolist(),
+                gripper_target=float(ctl[5])))
         if self.phase=="retract":
             a[i,4]=np.clip(4*(self.arm_goal-ctl[1])/1.21,-.08,.08)
             if self.stable.update(abs(ctl[1]-self.arm_goal)<.005 and abs(pending[1])<.01):
@@ -306,7 +311,7 @@ class FirstGrasp(DualTabletopPregrasp):
             deflection=self.open_gap_reference-gap
             seeking=self.contact_seek_start is not None and not closed[i] and not self.close_sent
             lift_contact=seeking and pending[0]<-.006 and abs(speed)<.004 and low<table+.015
-            finger_contact=seeking and abs(low-table)<=.002 and deflection>=.002
+            finger_contact=seeking and deflection>=self.deflection_threshold
             contact=lift_contact or finger_contact
             self.contact_evidence=dict(lift_compliance=bool(lift_contact),
                 finger_deflection=bool(finger_contact),gap_reduction_m=float(deflection),
@@ -330,15 +335,17 @@ class FirstGrasp(DualTabletopPregrasp):
                 if self.contact_seek_start is None and low<=table+.012:
                     self.contact_seek_start=float(ctl[0])
                     self.result["contact_seek_started_step"]=self.total
-                    self.seek_best_low=low; self.seek_progress_step=self.total
+                    self.seek_best_low=low; self.seek_best_deflection=max(0.,deflection); self.seek_progress_step=self.total
                 if self.contact_seek_start is None:
                     a[i,3]=bounded_position(table+self.contact_clearance-low,pending[0],1.54,.025,3.)
                 else:
                     self.contact_seek_steps+=1
                     # Actual free travel is not a pressure proxy. Monitor
                     # progress and cap queued downward error instead.
-                    if low<self.seek_best_low-.001:
-                        self.seek_best_low=low; self.seek_progress_step=self.total
+                    if low<self.seek_best_low-.001 or deflection>self.seek_best_deflection+.001:
+                        self.seek_best_low=min(low,self.seek_best_low)
+                        self.seek_best_deflection=max(deflection,self.seek_best_deflection)
+                        self.seek_progress_step=self.total
                     if pending[0]>-.012 and not self.contact_count:
                         a[i,3]=-min(.005,max(0.,(.012+pending[0])/(1.54*.05)))
                     if self.total-self.seek_progress_step>=60:
@@ -452,7 +459,7 @@ class FirstGrasp(DualTabletopPregrasp):
             future=self.physical.transforms(q+fraction*dq)
             for link,name,lo,hi in self.physical.boxes:
                 if np.allclose(current[link],future[link],atol=1e-7): continue
-                if self.phase in ("descend","insert","close_hold","unload") and "gripper_finger" in name: continue
+                if self.phase in ("descend","insert","close_hold","unload") and ("gripper_finger" in name or "aruco_fingertip" in name): continue
                 t=future[link]
                 xyz=(local-t[:3,3])@t[:3,:3]
                 hit=np.all((xyz>=lo-.006)&(xyz<=hi+.006),axis=1)
