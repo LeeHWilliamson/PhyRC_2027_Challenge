@@ -64,6 +64,30 @@ def main():
     try: model.prepare(obs)
     except ValueError: pass
     else: raise AssertionError("Bad public pose was accepted")
+    # Runtime disagreement in one finger is not a whole-model failure.
+    obs["grasp_pose_base"][1,2]-=.10
+    obs["fingertip_position_base"][0,0,2]+=.03
+    corrected=model.prepare(obs,runtime=True)
+    assert not model.runtime_hold
+    assert model.last_validation[0]["finger_mismatch"]==[True,False]
+    assert np.allclose(corrected[0]["left"][:3,3],obs["fingertip_position_base"][0,0])
+    assert np.allclose(corrected[0]["camera"],t["camera"])
+    # Larger deviations are logged but not blindly used to expand a mask.
+    obs["fingertip_position_base"][0,0,2]+=.07
+    corrected=model.prepare(obs,runtime=True)
+    assert not model.runtime_hold
+    assert np.allclose(corrected[0]["left"],t["left"])
+    # A grasp mismatch requests a hold; a clean next frame clears it.
+    obs["grasp_pose_base"][1,2]+=.10
+    model.prepare(obs,runtime=True)
+    assert model.runtime_hold and model.bad_grasp_frames==[0,1]
+    model.prepare(obs,runtime=True)
+    assert model.bad_grasp_frames==[0,2]
+    obs["grasp_pose_base"][1,2]-=.10
+    model.prepare(obs,runtime=True)
+    assert not model.runtime_hold and model.bad_grasp_frames==[0,0]
+    model.reset_monitor()
+    assert model.warning_frames==[0,0] and model.runtime_frames==0
     # Base translation/yaw and long-distance cross-observation don't change membership.
     r=rotation_wxyz([np.sqrt(.5),0,0,np.sqrt(.5)])
     world=np.array([p0])@r.T+[10.,-3.,0.]
