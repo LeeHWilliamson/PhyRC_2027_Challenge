@@ -10,6 +10,7 @@ from hem_perception import estimate_hem
 from geometry import rotation_wxyz, yaw_from_pose, wrap_angle
 from controller import Stable
 from navigation_telemetry import NavigationTelemetry
+from robot_mask_model import RobotMaskModel
 
 class NavigationGrid(Grid):
     """Require supported depth returns at all heights during base navigation.
@@ -45,6 +46,10 @@ class DualTabletopNavigation:
         self.hem_offset=float(params.get("grasp_above_hem_m",.045))
         self.hit_ttl=int(params.get("occupancy_hit_ttl_steps",20))
         if self.hit_ttl<0: raise ValueError("Negative occupancy lifetime")
+        model_path=params.get("robot_mask_model_path")
+        if not model_path:
+            raise ValueError("Dynamic robot masking requires robot_mask_model_path; run dev_tools/export_robot_mask_model.py")
+        self.robot_geometry=RobotMaskModel.load(model_path,params.get("robot_mask_padding_m",.025))
         self.reset()
 
     def reset(self):
@@ -73,6 +78,11 @@ class DualTabletopNavigation:
         if np.any(self.ctl[:,1]>.025):
             self.fail("Expected retracted arms at start"); return
         self.grid=NavigationGrid(np.mean(self.initial[:,:2],axis=0),half=7.)
+        self.grid.robot_geometry=self.robot_geometry
+        try:
+            self.robot_geometry.prepare(obs)
+        except ValueError as exc:
+            self.fail(str(exc)); return
         self.hit_last_seen=np.full(self.grid.hits.shape,-1000000,dtype=np.int32)
         self.fresh_hit_count=0
         self.hit_provenance={}
@@ -416,6 +426,9 @@ class DualTabletopNavigation:
                allocation_options=self.options,replans=self.replans,history=self.history,
                active_robot=getattr(self,"robot",None),waypoint_index=self.index)
         d["navigation_telemetry"]=self.telemetry.summary()
+        d["robot_mask"]=dict(mode="articulated_link_boxes",asset_sha256=self.robot_geometry.source,
+            model_sha256=self.robot_geometry.model_sha256,padding_m=self.robot_geometry.padding,
+            moving_box_count=len(self.robot_geometry.boxes),public_pose_validation=self.robot_geometry.last_validation)
         if self.assignment is not None:
             d["errors_by_robot"]=[dict(position_m=e[0],yaw_deg=float(np.degrees(e[1])),speed_m_s=e[2])
                                   for e in (self.errors(obs,0),self.errors(obs,1))]
