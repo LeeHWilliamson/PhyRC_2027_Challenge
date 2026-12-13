@@ -16,6 +16,8 @@ class Grid:
         self.holder_exclusion=self.hits.copy()
         self.local_height_aware=bool(local_height_aware)
         self.obstacle_points=np.empty((0,3),float)
+        # Parallel rows: camera index, source pixel u, source pixel v.
+        self.obstacle_sources=np.empty((0,3),dtype=np.int32)
         self.elevated_points=np.empty((0,3),float)
         self.unsupported_samples=0
         self.wrist_filtered=0
@@ -55,6 +57,7 @@ class Grid:
 
     def observe(self,obs,matrix,hfov):
         clouds=[]
+        provenance=[]
         for i in (0,1):
             k=i+3
             rgb=obs["rgb"][k]
@@ -86,7 +89,9 @@ class Grid:
             inside=np.all((cells>=0)&(cells<self.n),axis=1)
             c=cells[inside&obstacle]
             if self.local_height_aware:
-                clouds.append(p[inside&obstacle])
+                selected=inside&obstacle
+                clouds.append(p[selected])
+                provenance.append(np.column_stack((np.full(int(selected.sum()),k,dtype=np.int32),u[selected],v[selected])))
             else:
                 self.hits[c[:,0],c[:,1]]=True
             # Sample ground-plane projection of observed rays. Unknown is
@@ -112,6 +117,8 @@ class Grid:
             keep=np.array([support[tuple(q)]>=3 for q in vox],dtype=bool)
             self.unsupported_samples=int((~keep).sum())
             self.obstacle_points=p[keep]
+            origins=np.concatenate(provenance,axis=0) if provenance else np.empty((0,3),dtype=np.int32)
+            self.obstacle_sources=origins[keep].astype(np.int32,copy=False)
             low=self.obstacle_points[self.obstacle_points[:,2]<.32]
             self.elevated_points=self.obstacle_points[self.obstacle_points[:,2]>=.32]
             c=np.rint((low[:,:2]-self.origin)/self.res).astype(int)
