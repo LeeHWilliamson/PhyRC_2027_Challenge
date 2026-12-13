@@ -162,7 +162,7 @@ class SeamNavigation(SuspendedGrasp):
              start_blocked=bool(self.grid.blocked[cell]) if inside else None,
              start_raw_hit=bool(self.grid.hits[cell]) if inside else None,
              start_holder_exclusion=bool(self.grid.holder_exclusion[cell]) if inside else None,
-             blocked_segment_cells=[list(c) for c in self.grid.line(cell,dest) if self.grid.inside(c) and self.grid.blocked[c]],
+             blocked_segment_cells=[[int(v) for v in c] for c in self.grid.line(cell,dest) if self.grid.inside(c) and self.grid.blocked[c]],
              candidate=dict(self.selected) if self.selected is not None else None))
         self.replans+=1
         if self.replans>self.max_replans:
