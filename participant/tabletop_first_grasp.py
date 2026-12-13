@@ -41,6 +41,9 @@ class FirstGrasp(DualTabletopPregrasp):
     def initialize(self,obs):
         super().initialize(obs)
         if self.phase=="failure": return
+        self.initialize_acquisition(obs)
+
+    def initialize_acquisition(self,obs):
         i=self.robot
         tips,mid,vertical=self.measure(obs,i)
         if vertical<.9 or self.geometry(obs,i)-self.surface[i]<.05:
@@ -48,7 +51,7 @@ class FirstGrasp(DualTabletopPregrasp):
         pose=obs["base_pose_world"][i]
         ctl=np.asarray(obs["controller_target"][i],float)
         self.fixed_wrist=np.asarray(obs["controller_target"])[:,2:5].copy()
-        self.other_ctl=np.asarray(obs["controller_target"][0,:5]).copy()
+        self.other_ctl=np.asarray(obs["controller_target"][1-i,:5]).copy()
         self.initial_arm=float(ctl[1])
         self.initial_mid=mid.copy()
         # Measure near edge from both cameras in active robot base frame.
@@ -239,11 +242,14 @@ class FirstGrasp(DualTabletopPregrasp):
         # Require a locally raised patch AND substantial remaining low fabric.
         return e["elevated_near_pixels"]>=8 and e["table_height_pixels"]>=30
 
+    def partner_intent_ok(self,obs):
+        return not bool(np.asarray(obs["gripper_close_command"]).reshape(2)[1-self.robot])
+
     def status(self,obs):
         if self.phase=="init": self.initialize(obs)
         if self.phase=="success":
             e=self.visual(obs); self.last_visual=e
-            if not bool(np.asarray(obs["gripper_close_command"][1]).item()) or bool(np.asarray(obs["gripper_close_command"][0]).item()) or not self.retained(e):
+            if not bool(np.asarray(obs["gripper_close_command"]).reshape(2)[self.robot]) or not self.partner_intent_ok(obs) or not self.retained(e):
                 self.fail("Retention proxy lost during settling")
         return self.phase if self.phase in ("success","failure") else "running"
 
@@ -266,12 +272,12 @@ class FirstGrasp(DualTabletopPregrasp):
         surface=self.surface[i]
         table=self.table_z
         closed=np.asarray(obs["gripper_close_command"]).reshape(2)
-        if closed[0] or (closed[i] and not self.close_sent):
+        if not self.partner_intent_ok(obs) or (closed[i] and not self.close_sent):
             self.fail("Unexpected gripper intent"); return a
         for j,p in enumerate(obs["base_pose_world"]):
             if np.linalg.norm(p[:2]-self.start[j,:2])>.035 or abs(p[2]-self.start[j,2])>.018 or rotation_wxyz(p[3:])[2,2]<.995:
                 self.fail("Base displacement or tilt guard"); return a
-        if np.max(abs(np.asarray(obs["controller_target"])[:,2:5]-self.fixed_wrist))>.025 or np.max(abs(obs["controller_target"][0,:5]-self.other_ctl))>.02:
+        if np.max(abs(np.asarray(obs["controller_target"])[:,2:5]-self.fixed_wrist))>.025 or np.max(abs(obs["controller_target"][1-i,:5]-self.other_ctl))>.02:
             self.fail("Unexpected wrist or waiting robot target change"); return a
         if self.n>400:
             if self.phase in ("descend","insert"):
