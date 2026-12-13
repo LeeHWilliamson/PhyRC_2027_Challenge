@@ -83,10 +83,11 @@ class Grid:
                 mask|=self.capsule_mask(local,grasp,finger,.065)
         return mask
 
-    def observe(self,obs,matrix,hfov):
+    def observe(self,obs,matrix,hfov,prepared=None):
         clouds=[]
         provenance=[]
-        prepared=self.robot_geometry.prepare(obs) if self.robot_geometry is not None else None
+        if self.robot_geometry is not None and prepared is None:
+            prepared=self.robot_geometry.prepare(obs)
         for i in (0,1):
             k=i+3
             rgb=obs["rgb"][k]
