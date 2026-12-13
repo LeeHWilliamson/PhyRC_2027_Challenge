@@ -1,6 +1,7 @@
 """Human-only local debug views. Never use as policy/training inputs.
 
-Camera placement uses only the selected robot's public pose and grasp point.
+Robot cameras use public poses; garment cameras read live simulator cloth
+vertices exclusively for human inspection. Nothing is returned to the policy.
 No physics, object transforms or official sensor configuration are modified.
 """
 import struct
@@ -43,7 +44,38 @@ class DebugViews:
             self.close()
             raise
 
-    def capture(self, folder, label, obs, robot, hem=None):
+    def garment_view_geometry(self):
+        """Live cloth center and approximate front direction, no perception."""
+        clouds=[]
+        for cloth in self.env.cloths:
+            points=cloth.get_world_positions()
+            if hasattr(points,"detach"): points=points.detach().cpu().numpy()
+            points=np.asarray(points,dtype=float).reshape(-1,3)
+            points=points[np.isfinite(points).all(axis=1)]
+            if len(points): clouds.append(points)
+        if not clouds: return None
+        p=np.concatenate(clouds,axis=0)
+        center=(p.min(axis=0)+p.max(axis=0))/2
+        q=p-p.mean(axis=0)
+        _,_,axes=np.linalg.svd(q,full_matrices=False)
+        up=np.array([0.,0.,1.])
+        # For suspended fabric, look toward its approximate broad face.
+        # For tabletop fabric, look from the narrower end (usually the hem).
+        if len(axes)==3 and abs(axes[-1]@up)<.65:
+            inward=axes[-1,:2].copy()
+        else:
+            _,_,xy_axes=np.linalg.svd(q[:,:2],full_matrices=False)
+            inward=xy_axes[0].copy()
+            along=q[:,:2]@inward
+            across=q[:,:2]@xy_axes[1]
+            lo=across[along<=np.quantile(along,.25)]
+            hi=across[along>=np.quantile(along,.75)]
+            if np.ptp(lo)>np.ptp(hi): inward=-inward
+        norm=np.linalg.norm(inward)
+        inward=inward/norm if norm>1e-8 else np.array([0.,1.])
+        return center,np.r_[inward,0.]
+
+    def capture(self, folder, label, obs, robot):
         from pxr import Gf
         from Policy.sensors import look_at
         import omni.replicator.core as rep
@@ -66,10 +98,9 @@ class DebugViews:
             base=np.asarray(obs["base_pose_world"][i,:3],float)
             center=base.copy(); center[2]=.6
             placements[f"robot{i}_top"]=(center+np.array([0.,0.,3.]),center,np.array([0.,1.,0.]))
-        if hem is not None:
-            center=np.asarray(hem["center_world_m"],float)
-            inward=np.r_[hem["inward_normal_world_xy"],0.]
-            inward/=np.linalg.norm(inward)
+        garment=self.garment_view_geometry()
+        if garment is not None:
+            center,inward=garment
             placements["shirt_top"]=(center+2.1*up,center,inward)
             placements["shirt_front45"]=(center-1.5*inward+1.5*up,center,up)
         active=[item for item in self.items if item["name"] in placements]
