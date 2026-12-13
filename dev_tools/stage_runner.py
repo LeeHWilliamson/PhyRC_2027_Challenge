@@ -76,13 +76,13 @@ def load_controller(path):
     return module
 
 
-def save_slot(env, folder):
+def save_slot(env, folder, name="stage"):
     # Only the official simulator serializer touches private state. It is
     # solely for a subsequent local reset, never read by a controller.
     previous = env.M.STATE_DIR
     try:
         env.M.STATE_DIR = str(folder)
-        return bool(env.M.save_state_slot("stage", env.cloths, env.rigs))
+        return bool(env.M.save_state_slot(name, env.cloths, env.rigs))
     finally:
         env.M.STATE_DIR = previous
 
@@ -114,14 +114,15 @@ def trial(env, module, params, args, folder, index):
                 controller.save_debug_map(obs, debug_folder / f"{label}_occupancy.ppm")
             if views is None:
                 return
+            hem = getattr(controller, "hem", None)
             selected = args.debug_robot
             if selected is None:
                 selected = getattr(controller, "robot", None)
             if selected in (0, 1):
-                views.capture(debug_folder, label, obs, int(selected))
+                views.capture(debug_folder, label, obs, int(selected), hem=hem)
             else:
                 for robot in (0, 1):
-                    views.capture(debug_folder, label, obs, robot)
+                    views.capture(debug_folder, label, obs, robot, hem=hem)
         last_phase = None
         initial_t = float(obs["simulation_time_s"])
         trace = (folder / "trace.jsonl").open("w", buffering=1)
@@ -162,6 +163,8 @@ def trial(env, module, params, args, folder, index):
         finally:
             trace.close()
         snapshot(folder, "final", obs)
+        if args.save_failure and report["status"] != "success":
+            report["failure_checkpoint_saved"] = save_slot(env, folder, "failure")
         capture_debug("final")
         if report["status"] == "success" and args.save_success:
             for _ in range(args.settle_steps):
@@ -205,6 +208,7 @@ def main():
     p.add_argument("--grid", default="{}")
     p.add_argument("--log-every", type=int, default=10)
     p.add_argument("--save-success", action="store_true")
+    p.add_argument("--save-failure", action="store_true", help="Save terminal non-success state for local inspection, without settling")
     p.add_argument("--settle-steps", type=int, default=20)
     p.add_argument("--debug-views", action="store_true", help="Human-only external camera PNGs at phase transitions and endpoints")
     p.add_argument("--debug-robot", type=int, choices=(0,1), default=None, help="Override automatic camera tracking robot selection")
