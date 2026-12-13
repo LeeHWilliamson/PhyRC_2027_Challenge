@@ -10,6 +10,30 @@ from hem_perception import estimate_hem
 from geometry import rotation_wxyz, yaw_from_pose, wrap_angle
 from controller import Stable
 
+class NavigationGrid(Grid):
+    """Require supported depth returns at all heights during base navigation.
+
+    Reuse the existing 3-D support filter and wrist self-mask, but retain
+    elevated obstacles for base navigation (unlike local manipulation).
+    """
+    def __init__(self,center,half=7.):
+        super().__init__(center,half=half,local_height_aware=True)
+
+    def observe(self,obs,matrix,hfov):
+        super().observe(obs,matrix,hfov)
+        c=np.rint((self.obstacle_points[:,:2]-self.origin)/self.res).astype(int)
+        self.hits[c[:,0],c[:,1]]=True
+
+    def clear(self,a,b,escape=False):
+        # Match Dijkstra's no-corner-cutting rule for smoothed segments.
+        if not super().clear(a,b,escape): return False
+        cells=self.line(a,b)
+        for u,v in zip(cells[:-1],cells[1:]):
+            if u[0]!=v[0] and u[1]!=v[1]:
+                if self.blocked[u[0],v[1]] or self.blocked[v[0],u[1]]:
+                    return False
+        return True
+
 class DualTabletopNavigation:
     def __init__(self,params):
         self.matrix=np.asarray(params["head_base_from_optical"],float)
@@ -45,7 +69,7 @@ class DualTabletopNavigation:
             self.fail("Expected both grippers open"); return
         if np.any(self.ctl[:,1]>.025):
             self.fail("Expected retracted arms at start"); return
-        self.grid=Grid(np.mean(self.initial[:,:2],axis=0),half=7.)
+        self.grid=NavigationGrid(np.mean(self.initial[:,:2],axis=0),half=7.)
         self.hit_last_seen=np.full(self.grid.hits.shape,-1000000,dtype=np.int32)
         self.fresh_hit_count=0
         self.last_yaw=yaw_from_pose(self.initial[0])
@@ -119,6 +143,12 @@ class DualTabletopNavigation:
                 j-=1
             short.append(np.asarray(path[j])); k=j
         if not short or np.linalg.norm(short[-1]-stage)>.001: short.append(stage)
+        # Every installed segment must pass the same predicate as execution.
+        prev=np.asarray(start)
+        for waypoint in short:
+            if not g.clear(g.cell(prev),g.cell(waypoint),escape=True):
+                return None
+            prev=waypoint
         return float(cost+np.linalg.norm(stage-goal)),short
 
     def allocate(self,obs):
@@ -169,8 +199,34 @@ class DualTabletopNavigation:
 
     def replan(self,obs,reason):
         self.replans+=1
+        g=self.grid
+        start=obs["base_pose_world"][self.robot,:2]
+        dest=(self.path[self.index] if self.phase=="navigate" and self.index<len(self.path)
+              else self.assignment[self.robot]["goal_world_xy"])
+        a,b=g.cell(start),g.cell(dest)
+        cells=set(g.line(a,b))
+        # Include diagonal corner cells, which the segment predicate also checks.
+        line=g.line(a,b)
+        for u,v in zip(line[:-1],line[1:]):
+            cells.update(((u[0],v[1]),(v[0],u[1])))
+        blocked=[c for c in sorted(cells) if g.inside(c) and g.blocked[c]]
+        raw=np.argwhere(g.hits)
+        contributing=set()
+        for c in blocked:
+            contributing.update(map(tuple,raw[np.linalg.norm(raw-np.asarray(c),axis=1)*g.res<=self.clearance]))
+        points=g.obstacle_points
+        pc=np.rint((points[:,:2]-g.origin)/g.res).astype(int)
+        sources=[p.tolist() for p,q in zip(points,pc) if tuple(q) in contributing]
         self.history.append(dict(step=self.total,robot=self.robot,reason=reason,
-              base_world_xy=obs["base_pose_world"][self.robot,:2].tolist()))
+              base_world_xy=start.tolist(),destination_world_xy=np.asarray(dest).tolist(),
+              blocked_cells=[list(map(int,c)) for c in blocked],
+              raw_contributors=[dict(world_xy=g.world(c).tolist(),
+                    age_steps=int(self.total-self.hit_last_seen[c])) for c in sorted(contributing)],
+              current_supported_points_world_m=sources[:300],
+              current_supported_point_count=len(sources),
+              start_raw=bool(g.hits[a]) if g.inside(a) else None,
+              start_inflated=bool(g.blocked[a]) if g.inside(a) else None,
+              start_partner=bool(g.holder_exclusion[a]) if g.inside(a) else None))
         if self.replans>5 or not self.plan_current(obs):
             self.fail("Cannot replan: "+reason)
 
@@ -243,7 +299,7 @@ class DualTabletopNavigation:
                 distance=float(np.linalg.norm(p[i,:2]-goal))
                 if distance<self.best_distance-.01:
                     self.best_distance=distance; self.last_progress=self.total
-                if distance<.035:
+                if distance<.015:
                     self.index+=1; self.best_distance=float("inf"); self.last_progress=self.total
                     if self.index>=len(self.path): self.change("orient")
                 elif not self.grid.clear(self.grid.cell(p[i,:2]),self.grid.cell(goal),escape=True):
@@ -296,7 +352,9 @@ class DualTabletopNavigation:
                                   for e in (self.errors(obs,0),self.errors(obs,1))]
         if hasattr(self,"grid"):
             d.update(map_hits=int(self.grid.hits.sum()),map_seen=int(self.grid.seen.sum()),
-                     fresh_hit_count=self.fresh_hit_count,occupancy_hit_ttl_steps=self.hit_ttl)
+                     fresh_hit_count=self.fresh_hit_count,occupancy_hit_ttl_steps=self.hit_ttl,
+                     unsupported_depth_samples=self.grid.unsupported_samples,
+                     wrist_filtered_samples=self.grid.wrist_filtered)
         return d
 
     def save_debug_map(self,obs,path):
