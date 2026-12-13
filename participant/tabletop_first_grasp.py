@@ -7,6 +7,7 @@ from controller import bounded_position, Stable
 from geometry import rotation_wxyz, world_to_base
 from pickup_policy import cloud
 from rolling_pickup import garment_local
+from perception import blue_mask, gold_mask
 
 class FirstGrasp(DualTabletopPregrasp):
     def __init__(self,params):
@@ -65,7 +66,53 @@ class FirstGrasp(DualTabletopPregrasp):
             insertion_target_m=self.insert_goal,planned_insertion_m=self.insert_distance,
             close_after_measured_insertion_m=self.close_distance,
             initial_tip_midpoint_world_m=mid.tolist(),baseline_local_upper_m=self.baseline_local_upper)
+        self.edge_x=edge
+        try:
+            self.table_z,table_stats=self.estimate_table(obs,lower,edge)
+        except ValueError as exc:
+            self.fail(str(exc)); return
+        self.result.update(table_estimate=table_stats,table_surface_m=self.table_z,
+            fabric_above_table_m=float(self.surface[i]-self.table_z),
+            descent_goal_mesh_m=float(self.table_z+self.contact_clearance))
         self.reference(obs); self.change("retract")
+
+    def estimate_table(self,obs,lower,edge):
+        # Exposed nonfabric support near the insertion corridor, not a
+        # privileged table pose or a fixed world height.
+        pose=obs["base_pose_world"][self.robot]
+        surface=self.surface[self.robot]
+        all_points=[]; camera_counts=[]
+        for j in (0,1):
+            k=j+3
+            rgb=obs["rgb"][k]; z=obs["depth"][k,...,0]
+            valid=obs["depth_valid"][k,...,0].astype(bool)&np.isfinite(z)&(z>.08)&(z<5.)
+            v,u=np.nonzero(valid&~(blue_mask(rgb)|gold_mask(rgb)))
+            h,w=z.shape; f=w/(2*np.tan(np.deg2rad(self.hfov/2)))
+            d=z[v,u]
+            optical=np.column_stack(((u-w/2)*d/f,(v-h/2)*d/f,d))
+            b=obs["base_pose_world"][j]
+            p=(optical@self.matrix[:3,:3].T+self.matrix[:3,3])@rotation_wxyz(b[3:]).T+b[:3]
+            local=(p-pose[:3])@rotation_wxyz(pose[3:])
+            keep=(abs(local[:,1]-lower[1])<.12)&(local[:,0]>edge-.18)&(local[:,0]<edge+.12)&(p[:,2]>surface-.10)&(p[:,2]<surface+.008)
+            p=p[keep]
+            p=p[~self.grid.robot_mask(p,obs,self.transforms)]
+            all_points.append(p); camera_counts.append(len(p))
+        p=np.concatenate(all_points)
+        if len(p)<30: raise ValueError("Insufficient exposed support depth near insertion corridor")
+        # Find a dominant horizontal band, then require spatial support.
+        z=p[:,2]; bins=np.arange(surface-.105,surface+.016,.005)
+        counts,_=np.histogram(z,bins)
+        best=int(np.argmax(counts)); center=(bins[best]+bins[best+1])/2
+        plane=p[abs(z-center)<.0075]
+        if len(plane)<30 or np.ptp(plane[:,0])<.025 or np.ptp(plane[:,1])<.025:
+            raise ValueError("No spatially supported horizontal table estimate")
+        height=float(np.median(plane[:,2]))
+        if not -.005<=surface-height<=.09:
+            raise ValueError("Table estimate inconsistent with observed cloth")
+        return height,dict(candidate_points=len(p),camera_candidate_counts=camera_counts,
+            plane_points=len(plane),plane_z_quantiles_m=np.quantile(plane[:,2],[.05,.5,.95]).tolist(),
+            plane_xy_span_m=np.ptp(plane[:,:2],axis=0).tolist(),
+            surface_m=height)
 
     def cloth_world(self,obs,blue_only=True):
         if blue_only:
@@ -123,6 +170,7 @@ class FirstGrasp(DualTabletopPregrasp):
         pending=self.pending(obs)
         low=self.geometry(obs,i)
         surface=self.surface[i]
+        table=self.table_z
         closed=np.asarray(obs["gripper_close_command"]).reshape(2)
         if closed[0] or (closed[i] and not self.close_sent):
             self.fail("Unexpected gripper intent"); return a
@@ -135,35 +183,47 @@ class FirstGrasp(DualTabletopPregrasp):
             self.fail("Acquisition phase timeout"); return a
         self.max_tracking_lag=max(self.max_tracking_lag,float(np.max(abs(pending))))
         if self.close_sent: a[i,8]=1.
-        if self.total%10==0:
+        if self.total%10==0 or self.phase in ("descend","insert","close_hold"):
+            lower=world_to_base(tips[np.argmin(tips[:,2])],pose)
             self.contact_history.append(dict(step=self.total,phase=self.phase,lowest_mesh_m=float(low),
-                lower_tip_origin_m=float(tips[:,2].min()),pending_m=pending.tolist(),arm_target_m=float(ctl[1])))
+                lower_tip_origin_m=float(tips[:,2].min()),pending_m=pending.tolist(),arm_target_m=float(ctl[1]),
+                mesh_clearance_above_table_m=float(low-table),mesh_clearance_above_fabric_m=float(low-surface),
+                lower_tip_edge_penetration_m=float(lower[0]-self.edge_x),
+                lower_tip_base_m=lower.tolist(),close_command_sent=bool(self.close_sent),
+                measured_close_intent=bool(closed[i]),fingertip_origin_distance_m=float(np.linalg.norm(tips[0]-tips[1]))))
         if self.phase=="retract":
             a[i,4]=np.clip(4*(self.arm_goal-ctl[1])/1.21,-.08,.08)
             if self.stable.update(abs(ctl[1]-self.arm_goal)<.005 and abs(pending[1])<.01):
                 self.reference(obs); self.prev_low=low; self.change("descend"); a[i,4]=0
         elif self.phase=="descend":
             speed=(low-self.prev_low)/.05; self.prev_low=low
-            if low<surface-.025 or pending[0]<-.035 or ctl[0]<self.ref_ctl[0]-.20:
+            if low<table-.012 or pending[0]<-.035 or ctl[0]<self.ref_ctl[0]-.20:
                 self.fail("Descent exceeded compliance/travel budget"); return np.zeros_like(a)
-            contact=(pending[0]<-.010 and abs(speed)<.012 and low<surface+.025)
+            contact=(pending[0]<-.010 and abs(speed)<.012 and low<table+.015)
             self.contact_count=self.contact_count+1 if contact else 0
-            ready=abs(low-surface-self.contact_clearance)<.007 and abs(pending[0])<.012 and abs(speed)<.012
+            ready=abs(low-table-self.contact_clearance)<.003 and abs(pending[0])<.012 and abs(speed)<.012
             if self.contact_count>=5 or self.stable.update(ready):
                 self.result.update(contact_mode="probable_compliance" if self.contact_count>=5 else "geometric_clearance",
-                    contact_lowest_mesh_m=float(low),contact_tip_origins_world_m=tips.tolist(),contact_lag_m=float(pending[0]))
+                    contact_lowest_mesh_m=float(low),contact_tip_origins_world_m=tips.tolist(),contact_lag_m=float(pending[0]),
+                    contact_mesh_clearance_table_m=float(low-table),contact_mesh_clearance_fabric_m=float(low-surface))
                 self.contact_pending=float(pending[0])
                 self.reference(obs); self.insert_start=float(obs["grasp_pose_base"][i,0]); self.change("insert")
             elif pending[0]>-.018 and not self.contact_count:
-                a[i,3]=bounded_position(surface+self.contact_clearance-low,pending[0],1.54,.025,3.)
+                a[i,3]=bounded_position(table+self.contact_clearance-low,pending[0],1.54,.025,3.)
         elif self.phase=="insert":
             # Deliberate near-table contact is allowed for fingers only.
-            if low<surface-.030 or self.contact_pending+pending[0]<-.04 or abs(pending[1])>.04:
+            if low<table-.015 or self.contact_pending+pending[0]<-.04 or abs(pending[1])>.04:
                 self.fail("Insertion exceeded compliance budget"); return np.zeros_like(a)
             travel=float(obs["grasp_pose_base"][i,0]-self.insert_start)
             self.result["measured_insertion_m"]=travel
             a[i,4]=np.clip(4*(self.insert_goal-ctl[1])/1.21,0.,.05)
             if travel>=self.close_distance:
+                if not self.close_sent:
+                    lower=world_to_base(tips[np.argmin(tips[:,2])],pose)
+                    self.result["closure_event"]=dict(step=self.total,measured_insertion_m=travel,
+                        lower_tip_edge_penetration_m=float(lower[0]-self.edge_x),
+                        lowest_mesh_m=float(low),mesh_clearance_table_m=float(low-table),
+                        mesh_clearance_fabric_m=float(low-surface))
                 self.close_sent=True; a[i,8]=1.
             if self.stable.update(abs(ctl[1]-self.insert_goal)<.005 and abs(pending[1])<.012):
                 if not self.close_sent:
