@@ -199,3 +199,15 @@ PARAMS=$(python3 -c 'import json; d=json.load(open("output/dev_calibration/head_
   --settle-steps 20 --debug-views --debug-size 512 --log-every 10 \
   --save-success --save-failure
 ```
+
+
+### G2 v1–v4 development
+Observed v1 failed visual retention after completing all motion (262 ticks). Lower mesh was 3.9 mm above estimated cloth at insertion; likely missed fabric. v2 independent support estimate 0.57254 m vs cloth 0.59067 m, 829/833 points supported plane. v2 failed before closure at 206 ticks: 12 mm seek allowance exhausted, near-table finger deflection ~4.5 mm but lift lag only ~0.8 mm. v3 accepts sustained 2 mm open-finger gap reduction within 2 mm of table as alternate probable contact; v3 outcome not supplied. v4 full lower-finger unpadded projected envelope retraction, expanded lateral cloth corridor, verified achieved clearance; closure travel compensated for added retraction to preserve edge-relative timing. Remove fixed incremental seek allowance, retain local lift/workspace and queued lag bounds, progress-based stall and bounded unloading/reobservation recovery (2), one extra 20 mm retention probe. Inconclusive retention labeled uncertain but runner terminal failure, not success. Hard stability and observed non-contact sweep guards retained. Recovery and envelope code untested locally; AABB projections conservative. No privileged inputs. Offline audit dev_tools/inspect_grasp_clearance.py uses initial/final public snapshots and recorded observed edge only for diagnosis, not policy. Exact old envelope clearance pending Lee's offline execution.
+
+Run offline:
+```bash
+git pull origin dual-tabletop-pickup
+python3 -m py_compile participant/tabletop_first_grasp.py dev_tools/inspect_grasp_clearance.py
+python3 dev_tools/inspect_grasp_clearance.py output/experiments/tabletop_first_grasp_v2/trial_0000
+```
+Then use section 12 stage_runner command with output /output/experiments/tabletop_first_grasp_v4. Preserve earlier runs.
