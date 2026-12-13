@@ -5,7 +5,7 @@ from geometry import rotation_wxyz
 from perception import blue_mask,gold_mask
 
 class Grid:
-    def __init__(self,center,res=.05,half=5.):
+    def __init__(self,center,res=.05,half=5.,local_height_aware=False):
         self.res=res
         self.origin=np.asarray(center)-half
         self.n=int(2*half/res)+1
@@ -14,6 +14,11 @@ class Grid:
         self.blocked=self.hits.copy()
         self.self_filtered=0
         self.holder_exclusion=self.hits.copy()
+        self.local_height_aware=bool(local_height_aware)
+        self.obstacle_points=np.empty((0,3),float)
+        self.elevated_points=np.empty((0,3),float)
+        self.unsupported_samples=0
+        self.wrist_filtered=0
 
     def cell(self,p):
         return tuple(np.rint((np.asarray(p)-self.origin)/self.res).astype(int))
@@ -49,6 +54,7 @@ class Grid:
         return mask
 
     def observe(self,obs,matrix,hfov):
+        clouds=[]
         for i in (0,1):
             k=i+3
             rgb=obs["rgb"][k]
@@ -66,19 +72,77 @@ class Grid:
             # Exclude observations of own robot and garment (the grasp target).
             fabric=(blue_mask(rgb)|gold_mask(rgb))[v,u]
             robot=self.robot_mask(p,obs)
+            if self.local_height_aware:
+                wrist=np.zeros(len(p),bool)
+                for base,grasp in zip(obs["base_pose_world"],obs["grasp_pose_base"]):
+                    local=(p-base[:3])@rotation_wxyz(base[3:])
+                    wrist|=np.linalg.norm(local-grasp[:3],axis=1)<.12
+                self.wrist_filtered+=int(np.count_nonzero(wrist & ~robot & ~fabric))
+                robot|=wrist
             self.self_filtered+=int(np.count_nonzero(robot & ~fabric))
             valid_body=~robot
             obstacle=(p[:,2]>.045)&(p[:,2]<1.65)&valid_body&~fabric
             cells=np.rint((p[:,:2]-self.origin)/self.res).astype(int)
             inside=np.all((cells>=0)&(cells<self.n),axis=1)
             c=cells[inside&obstacle]
-            self.hits[c[:,0],c[:,1]]=True
+            if self.local_height_aware:
+                clouds.append(p[inside&obstacle])
+            else:
+                self.hits[c[:,0],c[:,1]]=True
             # Sample ground-plane projection of observed rays. Unknown is
             # penalized, not certified clear; no ray erases persistent hits.
             for t in np.linspace(.05,1.,25):
                 q=np.rint((eye[:2]+t*(p[::3,:2]-eye[:2])-self.origin)/self.res).astype(int)
                 q=q[np.all((q>=0)&(q<self.n),axis=1)]
                 self.seen[q[:,0],q[:,1]]=True
+
+        if self.local_height_aware:
+            # Fresh local map: avoid retaining isolated artifacts indefinitely.
+            # Require at least three samples in neighboring 3-D voxels.
+            self.hits.fill(False)
+            p=np.concatenate(clouds,axis=0) if clouds else np.empty((0,3),float)
+            vox=np.floor(p/.05).astype(int)
+            counts={}
+            for q in vox:
+                k=tuple(q); counts[k]=counts.get(k,0)+1
+            support={}
+            for k in counts:
+                support[k]=sum(counts.get((k[0]+x,k[1]+y,k[2]+z),0)
+                               for x in (-1,0,1) for y in (-1,0,1) for z in (-1,0,1))
+            keep=np.array([support[tuple(q)]>=3 for q in vox],dtype=bool)
+            self.unsupported_samples=int((~keep).sum())
+            self.obstacle_points=p[keep]
+            low=self.obstacle_points[self.obstacle_points[:,2]<.32]
+            self.elevated_points=self.obstacle_points[self.obstacle_points[:,2]>=.32]
+            c=np.rint((low[:,:2]-self.origin)/self.res).astype(int)
+            self.hits[c[:,0],c[:,1]]=True
+
+    def swept_arm_clear(self,obs,robot,delta,lift_delta=0.):
+        """Approximate swept column/arm envelope against supported depth points.
+        Does not certify unobserved space or exact mesh collision clearance.
+        """
+        p=self.obstacle_points
+        if not len(p): return True
+        pose=obs["base_pose_world"][robot]
+        r=rotation_wxyz(pose[3:])
+        g=np.asarray(obs["grasp_pose_base"][robot,:3],float)
+        tips=np.asarray(obs["fingertip_position_base"][robot],float)
+        root=np.array([.06,g[1],g[2]])
+        shift=np.asarray(delta,float)
+        for t in np.linspace(0,1,max(3,int(np.ceil((np.linalg.norm(shift)+abs(lift_delta))/.02))+1)):
+            local=(p-pose[:3]-t*shift)@r
+            # Column moves with base only; use measured height range.
+            if np.any((np.linalg.norm(local[:,:2],axis=1)<.18)&(local[:,2]>=.32)&(local[:,2]<1.65)):
+                return False
+            dz=np.array([0.,0.,t*lift_delta])
+            if np.any(self.capsule_mask(local,root+dz,g+dz,.095)):
+                return False
+            if np.any(np.linalg.norm(local-g-dz,axis=1)<.12):
+                return False
+            for finger in tips:
+                if np.any(self.capsule_mask(local,g+dz,finger+dz,.065)):
+                    return False
+        return True
 
     def inflate(self,radius,holder,holder_radius):
         b=np.pad(self.hits,int(np.ceil(radius/self.res)))
