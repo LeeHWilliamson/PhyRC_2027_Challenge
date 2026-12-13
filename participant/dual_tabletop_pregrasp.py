@@ -26,8 +26,8 @@ class DualTabletopPregrasp:
     def reset(self):
         self.phase="init"; self.n=0; self.total=0; self.result={}
         self.stable=Stable(10); self.done=[]; self.robot=1
-        self.model.reset_monitor(); self.targets=None; self.events=[]
-        self.grid=None; self.last_sweep=None
+        self.model.reset_monitor(); self.events=[]
+        self.grid=None; self.last_sweep=None; self.map_step=-1
         self.targets=None; self.surface=[]
 
     def change(self,phase):
@@ -47,6 +47,11 @@ class DualTabletopPregrasp:
         t=self.transforms[i] if transforms is None else transforms
         pose=obs["base_pose_world"][i]; r=rotation_wxyz(pose[3:])
         lowest=[]
+        measured=self.tips(obs,i)
+        predicted=np.array([t[self.model.anchors[name]][:3,3] for name in
+            ("gripper_fingertip_left_link","gripper_fingertip_right_link")])@r.T+pose[:3]
+        # A measured lower tip takes precedence over a high FK estimate.
+        downward=min(0.,float(np.min(measured[:,2]-predicted[:,2])))
         for link,name,lo,hi in self.physical.boxes:
             if "gripper_finger" not in name: continue
             corners=np.array([[x,y,z] for x in (lo[0],hi[0]) for y in (lo[1],hi[1]) for z in (lo[2],hi[2])])
@@ -54,7 +59,7 @@ class DualTabletopPregrasp:
             world=(corners@a[:3,:3].T+a[:3,3])@r.T+pose[:3]
             lowest.append(float(world[:,2].min()))
         if not lowest: raise ValueError("No published finger mesh bounds")
-        return min(lowest)
+        return min(lowest)+downward
 
     def measure(self,obs,i):
         tips=self.tips(obs,i); d=tips[0]-tips[1]
@@ -82,8 +87,8 @@ class DualTabletopPregrasp:
         reverse=sum(np.linalg.norm(self.start[i,:2]-proposed[1-i][:2]) for i in (0,1))
         if reverse<direct: proposed.reverse()
         targets=[]; surfaces=[]
+        p=np.concatenate([cloud(obs,j,self.matrix) for j in (0,1)])
         for i,target in enumerate(proposed):
-            p=np.concatenate([cloud(obs,j,self.matrix) for j in (0,1)])
             near=p[np.linalg.norm(p[:,:2]-target[:2],axis=1)<.045]
             if len(near)<8:
                 self.fail(f"Robot {i}: insufficient blue fabric near endpoint"); return
@@ -121,13 +126,14 @@ class DualTabletopPregrasp:
 
     def refresh(self,obs):
         self.grid.observe(obs,self.matrix,self.hfov,self.transforms)
+        self.map_step=self.total
 
     def sweep_clear(self,obs,a):
         # Short forward prediction for commanded joints, using physical
         # robot boxes plus 1 cm clearance against supported nonfabric points.
         i=self.robot
         if not np.any(a[i,:8]): return True
-        if self.n%5==1 or not len(self.grid.obstacle_points): self.refresh(obs)
+        if self.total-self.map_step>=5 or self.map_step<0: self.refresh(obs)
         p=self.grid.obstacle_points
         if not len(p): return True
         pose=obs["base_pose_world"][i]
@@ -139,11 +145,12 @@ class DualTabletopPregrasp:
         current=self.physical.transforms(q)
         # Base strafe also translates the full robot. Use a conservative
         # short displacement estimate; don't use hidden physical state.
-        shift=np.r_[a[i,:2]*.10,0.]
-        if np.linalg.norm(shift)>0:
+        shift=np.r_[a[i,:2]*.616*.10,0.]
+        if np.linalg.norm(shift)>.001:
             self.grid.inflate(.26,obs["base_pose_world"][1-i,:2],.52)
             end=pose[:2]+(rotation_wxyz(pose[3:])@shift)[:2]
-            if not self.grid.clear(self.grid.cell(pose[:2]),self.grid.cell(end),escape=True):
+            start_cell=self.grid.cell(pose[:2]); end_cell=self.grid.cell(end)
+            if start_cell!=end_cell and not self.grid.clear(start_cell,end_cell,escape=True):
                 self.last_sweep=dict(component="base_grid",phase=self.phase,step=self.total)
                 return False
         for fraction in (.5,1.):
@@ -182,6 +189,7 @@ class DualTabletopPregrasp:
         if self.model.runtime_hold or any(any(v["finger_mismatch"]) for v in self.model.last_validation):
             if len(self.events)<100:
                 self.events.append(dict(step=self.total,phase=self.phase,validation=self.model.last_validation,
+                    expected_grasp_xyz_base=[t[self.model.anchors["grasp_center_link"]][:3,3].tolist() for t in self.transforms],
                     measured_grasp_pose_base=np.asarray(obs["grasp_pose_base"]).tolist(),
                     measured_fingertip_position_base=np.asarray(obs["fingertip_position_base"]).tolist()))
         if np.any(obs["gripper_close_command"]):
@@ -190,6 +198,8 @@ class DualTabletopPregrasp:
             if (np.linalg.norm(p[:2]-self.start[j,:2])>.09 or abs(p[2]-self.start[j,2])>.025
                 or rotation_wxyz(p[3:])[2,2]<.995):
                 self.fail("Unexpected base travel/elevation/tilt"); return a
+        if np.linalg.norm(obs["base_pose_world"][0,:2]-obs["base_pose_world"][1,:2])<.52:
+            self.fail("Robot separation guard"); return a
         if self.n>350:
             self.fail("Pregrasp phase did not converge"); return a
         self.hold_bases(obs,a)
@@ -217,6 +227,7 @@ class DualTabletopPregrasp:
             a[i,1]=np.clip(2*e[1],-.035,.035)
             # Do not fight the original parked pose after alignment.
             if abs(e[1])<.012:
+                a[i,1]=0.
                 self.park[i,:2]=pose[:2]
             if self.stable.update(abs(e[1])<.012 and np.linalg.norm(obs["base_twist_world"][i,:3])<.02):
                 self.reference(obs); self.change("extend"); a[i,1]=0.
