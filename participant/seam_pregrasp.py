@@ -22,6 +22,9 @@ class SeamPregrasp(SuspendedGrasp):
         self.grid=Grid(self.start[:2],half=2.,local_height_aware=True)
         self.target=None
         self.goal=None
+        self.clearance_rechecks=0
+        self.clearance_recoveries=0
+        self.last_clearance_recheck=None
         self.roll_goal=float(obs["controller_target"][self.robot,4]+np.pi/2)
         self.change("roll")
 
@@ -49,6 +52,42 @@ class SeamPregrasp(SuspendedGrasp):
         if sep<.405: return "Robot separation guard"
         if abs(wrap_angle(yaw_from_pose(pose)-self.yaw0))>.08: return "Helper yaw drift"
         return None
+
+    def refresh_local(self,obs):
+        self.grid.observe(obs,self.matrix,70.)
+        self.grid.inflate(.19,obs["base_pose_world"][self.holder,:2],.45)
+
+    def checked_clearance(self,obs,shift,lift=0.,extension=0.,base_path=None):
+        def evaluate():
+            if base_path is not None and not self.grid.clear(*base_path,escape=True):
+                cells=list(dict.fromkeys(self.grid.line(*base_path)))
+                return dict(component="base_grid",cells=[
+                    dict(cell=list(map(int,c)),raw_hit=bool(self.grid.hits[c]),
+                         holder_exclusion=bool(self.grid.holder_exclusion[c]))
+                    for c in cells if self.grid.inside(c) and self.grid.blocked[c]])
+            if not self.grid.swept_arm_clear(obs,self.robot,shift,lift,extension):
+                return self.grid.last_sweep_collision
+            return None
+        before=evaluate()
+        if before is None: return True
+        self.clearance_rechecks+=1
+        self.refresh_local(obs)
+        after=evaluate()
+        self.last_clearance_recheck=dict(phase=self.phase,phase_step=self.n,
+            simulation_time_s=float(obs["simulation_time_s"]),
+            cached_rejection=before,fresh_rejection=after)
+        if after is None:
+            self.clearance_recoveries+=1
+            return True
+        # Preserve exact supported cloud and pose for offline diagnosis,
+        # rather than reconstructing from a later observation.
+        self.result["collision_at_failure"]=dict(
+            **self.last_clearance_recheck,
+            supported_cloud_world_m=self.grid.obstacle_points.tolist(),
+            base_pose_world=obs["base_pose_world"].tolist(),
+            grasp_pose_base=obs["grasp_pose_base"].tolist(),
+            fingertip_position_base=obs["fingertip_position_base"].tolist())
+        return False
 
     def corridor(self,obs):
         pose=obs["base_pose_world"][self.robot]
@@ -100,19 +139,15 @@ class SeamPregrasp(SuspendedGrasp):
         elif self.phase=="lateral":
             e=world_to_base(self.goal,pose)-local
             if self.n%10==1:
-                self.grid.observe(obs,self.matrix,70.)
-                self.grid.inflate(.19,obs["base_pose_world"][self.holder,:2],.45)
+                self.refresh_local(obs)
             if abs(e[1])>.012:
                 # Local short strafe only; check observed obstacle clearance
                 # for the complete proposed lateral correction.
                 dest=pose[:2]+rotation_wxyz(pose[3:])[:2,1]*e[1]
                 c=self.grid.cell(pose[:2]); d=self.grid.cell(dest)
-                if not self.grid.clear(c,d,escape=True):
-                    self.result.update(lateral_destination_world_xy=dest.tolist(),
-                        lateral_blocked_cells=[[int(v) for v in q] for q in self.grid.line(c,d) if self.grid.inside(q) and self.grid.blocked[q]])
-                    self.fail("Lateral correction blocked by local occupancy"); return a
-                if not self.grid.swept_arm_clear(obs,i,np.r_[dest-pose[:2],0.]):
-                    self.fail("Lateral correction intersects supported elevated obstacle"); return a
+                if not self.checked_clearance(obs,np.r_[dest-pose[:2],0.],base_path=(c,d)):
+                    self.result["lateral_destination_world_xy"]=dest.tolist()
+                    self.fail("Lateral correction blocked after fresh observation"); return a
                 a[i,1]=np.clip(2.5*e[1],-.045,.045)
             if self.stable.update(abs(e[1])<.015 and np.linalg.norm(obs["base_twist_world"][i,:3])<.02):
                 self.reference(obs); self.change("extend")
@@ -122,10 +157,10 @@ class SeamPregrasp(SuspendedGrasp):
             if abs(e[1])>.025 or np.max(abs(pending))>.045:
                 self.fail("Pregrasp tracking or lateral error"); return a
             if self.n%10==1:
-                self.grid.observe(obs,self.matrix,70.)
+                self.refresh_local(obs)
             # Check the swept lift/extension envelope before issuing commands.
-            if not self.grid.swept_arm_clear(obs,i,np.zeros(3),float(e[2]),float(e[0])):
-                self.fail("Pregrasp extension intersects supported obstacle"); return a
+            if not self.checked_clearance(obs,np.zeros(3),float(e[2]),float(e[0])):
+                self.fail("Pregrasp extension blocked after fresh observation"); return a
             a[i,3]=bounded_position(e[2],pending[0],1.54,.045,4.)
             a[i,4]=bounded_position(e[0],pending[1],1.21,.045,4.)
             if self.stable.update(np.linalg.norm(e[[0,2]])<.012 and np.linalg.norm(pending)<.015):
@@ -146,7 +181,10 @@ class SeamPregrasp(SuspendedGrasp):
                 local_base_hit_cells=int(self.grid.hits.sum()),
                 local_elevated_points=int(len(self.grid.elevated_points)),
                 local_unsupported_samples=self.grid.unsupported_samples,
-                local_wrist_filtered=self.grid.wrist_filtered)
+                local_wrist_filtered=self.grid.wrist_filtered,
+                clearance_rechecks=self.clearance_rechecks,
+                clearance_recoveries=self.clearance_recoveries,
+                last_clearance_recheck=self.last_clearance_recheck)
         if getattr(self,"goal",None) is not None:
             pose=obs["base_pose_world"][self.robot]
             local=np.mean(obs["fingertip_position_base"][self.robot],axis=0)
