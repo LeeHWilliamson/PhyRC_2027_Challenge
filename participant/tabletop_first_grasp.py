@@ -19,6 +19,8 @@ class FirstGrasp(DualTabletopPregrasp):
         if not .015<=self.edge_gap<=.09 or not .005<=self.deflection_threshold<=.03 or not .02<=self.pull<=.05 or not .02<=self.probe<=.05 or not 0<=self.contact_clearance<=.01:
             raise ValueError("Invalid G2 parameters")
         super().__init__(params)
+        if not self.physical.meshes:
+            raise ValueError("G2 requires mesh-enabled robot model; rerun export_robot_mask_model.py")
 
     def reset(self):
         super().reset()
@@ -100,27 +102,44 @@ class FirstGrasp(DualTabletopPregrasp):
             edge_gap_m=self.edge_gap)
         self.reference(obs); self.change("retract")
 
+    def finger_vertices(self,obs,side=None):
+        # Visible authored mesh extrema, not rotated box corners.
+        # Keep collision input meshes available for separate audits.
+        names={prefix+side+"_link" for prefix in
+               ("gripper_finger_","gripper_fingertip_","aruco_fingertip_")} if side else {
+               prefix+s+"_link" for s in ("left","right") for prefix in
+               ("gripper_finger_","gripper_fingertip_","aruco_fingertip_")}
+        parts=list(self.physical.mesh_vertices(self.transforms[self.robot],names))
+        required=names & {name for _,name,_,_ in self.physical.boxes}
+        if not parts or not required.issubset({name for name,_ in parts}):
+            raise ValueError("G2 requires complete authored finger meshes; re-export robot model")
+        return parts
+
+    def geometry(self,obs,i,transforms=None):
+        # G1 inherited diagnostics also query the waiting robot.
+        t=self.transforms[i] if transforms is None else transforms
+        names={prefix+s+"_link" for s in ("left","right") for prefix in
+               ("gripper_finger_","gripper_fingertip_","aruco_fingertip_")}
+        parts=list(self.physical.mesh_vertices(t,names))
+        required=names & {name for _,name,_,_ in self.physical.boxes}
+        if not parts or not required.issubset({name for name,_ in parts}):
+            raise ValueError("G2 requires complete authored finger meshes; re-export robot model")
+        pose=obs["base_pose_world"][i]
+        r=rotation_wxyz(pose[3:])
+        return min(float((p@r[2]+pose[2]).min()) for _,p in parts)
+
     def lower_finger_bounds(self,obs):
         i=self.robot
         pose=obs["base_pose_world"][i]
         tips=self.tips(obs,i)
         j=int(np.argmin(tips[:,2]))
-        # Public tip order is validated against model anchors. Select the
-        # lower side by actual world height, not by fixed left/right identity.
         side=("left","right")[j]
-        names=("gripper_finger_"+side+"_link","gripper_fingertip_"+side+"_link",
-               "aruco_fingertip_"+side+"_link")
-        corners=[]; components=[]
-        for link,name,lo,hi in self.physical.boxes:
-            if name not in names: continue
-            t=self.transforms[i][link]
-            c=np.array([[x,y,z] for x in (lo[0],hi[0]) for y in (lo[1],hi[1]) for z in (lo[2],hi[2])])
-            corners.append(c@t[:3,:3].T+t[:3,3])
-            components.append(name)
-        if not corners: raise ValueError("Missing lower finger envelope")
-        c=np.concatenate(corners)
+        parts=self.finger_vertices(obs,side)
+        c=np.concatenate([p for _,p in parts])
         origin=world_to_base(tips[j],pose)
-        return dict(side=side,components=sorted(set(components)),lo_base_m=c.min(axis=0).tolist(),
+        return dict(side=side,components=sorted({name for name,_ in parts}),
+            representation="authored_visible_vertices",
+            vertex_count=len(c),lo_base_m=c.min(axis=0).tolist(),
             hi_base_m=c.max(axis=0).tolist(),tip_origin_base_m=origin.tolist(),
             forward_overhang_m=float(c[:,0].max()-origin[0]))
 
