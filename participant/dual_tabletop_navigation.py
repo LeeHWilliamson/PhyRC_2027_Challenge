@@ -9,6 +9,7 @@ from occupancy_nav import Grid
 from hem_perception import estimate_hem
 from geometry import rotation_wxyz, yaw_from_pose, wrap_angle
 from controller import Stable
+from navigation_telemetry import NavigationTelemetry
 
 class NavigationGrid(Grid):
     """Require supported depth returns at all heights during base navigation.
@@ -53,6 +54,7 @@ class DualTabletopNavigation:
         self.replans=0; self.history=[]; self.options=[]
         self.scan_robot=0; self.scan_angle=0.; self.last_yaw=None
         self.last_collision_frames={}
+        self.telemetry=NavigationTelemetry()
         self.stable=Stable(12)
 
     def change(self,phase):
@@ -321,6 +323,20 @@ class DualTabletopNavigation:
         return self.phase if self.phase in ("success","failure") else "running"
 
     def __call__(self,obs):
+        # Capture the target before the controller can advance its waypoint.
+        phase=self.phase
+        robot=getattr(self,"robot",None)
+        goal=None
+        if phase=="navigate" and self.index<len(self.path):
+            goal=self.path[self.index]
+        elif phase=="approach" and self.assignment is not None:
+            goal=self.assignment[robot]["goal_world_xy"]
+        a=self._control(obs)
+        self.telemetry.sample(self.total,phase,robot,goal,obs,a,
+                              getattr(self,"grid",None),getattr(self,"observation_step",-1))
+        return a
+
+    def _control(self,obs):
         a=np.zeros((2,9),np.float32)
         if self.status(obs)!="running" or not self.guard(obs): return a
         self.total+=1; self.n+=1
@@ -399,6 +415,7 @@ class DualTabletopNavigation:
                assignment=self.assignment,order=self.order,completed_robots=self.done,
                allocation_options=self.options,replans=self.replans,history=self.history,
                active_robot=getattr(self,"robot",None),waypoint_index=self.index)
+        d["navigation_telemetry"]=self.telemetry.summary()
         if self.assignment is not None:
             d["errors_by_robot"]=[dict(position_m=e[0],yaw_deg=float(np.degrees(e[1])),speed_m_s=e[2])
                                   for e in (self.errors(obs,0),self.errors(obs,1))]
@@ -425,6 +442,12 @@ class DualTabletopNavigation:
             x,y=g.cell(p)
             if g.inside((x,y)):
                 im[max(0,x-r):min(g.n,x+r+1),max(0,y-r):min(g.n,y+r+1)]=color
+        self.telemetry.save(path.with_name(f"{path.stem}_telemetry.json"))
+        for i,trail in enumerate(self.telemetry.trajectory):
+            color=[0,190,190] if i==0 else [245,200,40]
+            for a,b in zip(trail[:-1],trail[1:]):
+                for c in g.line(g.cell(a),g.cell(b)):
+                    if g.inside(c): im[c]=color
         for a,b in zip(self.path[:-1],self.path[1:]):
             for c in g.line(g.cell(a),g.cell(b)):
                 if g.inside(c): im[c]=[30,155,230]
