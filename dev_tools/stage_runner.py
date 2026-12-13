@@ -123,6 +123,10 @@ def trial(env, module, params, args, folder, index):
                 for robot in (0, 1):
                     views.capture(debug_folder, label, obs, robot)
         last_phase = None
+        diagnostic_folder = folder / "contact_diagnostics"
+        if args.contact_diagnostics:
+            diagnostic_folder.mkdir()
+            from overlay_contact_geometry import capture_contact
         initial_t = float(obs["simulation_time_s"])
         trace = (folder / "trace.jsonl").open("w", buffering=1)
         steps = 0
@@ -150,6 +154,22 @@ def trial(env, module, params, args, folder, index):
                     report["status"] = "timeout"
                     break
                 action = np.asarray(controller(obs), dtype=np.float32)
+                # Capture the very observation used to decide a transition,
+                # before env.step advances the physics or debug cameras.
+                if args.contact_diagnostics:
+                    after = str(getattr(controller, "phase", phase))
+                    label = None
+                    if phase != after and after in ("descend", "insert", "close_hold"):
+                        label = f"{steps:04d}_{phase}_to_{after}"
+                    elif phase == "insert" and bool(getattr(controller, "close_sent", False)) and not bool(np.asarray(obs["gripper_close_command"])[controller.robot].item()):
+                        label = f"{steps:04d}_closure_command"
+                    elif phase == "insert" and steps % 5 == 0:
+                        label = f"{steps:04d}_insertion"
+                    if label is not None:
+                        try:
+                            capture_contact(diagnostic_folder, label, obs, controller, steps, phase, after, action)
+                        except Exception:
+                            (diagnostic_folder / f"{label}_error.txt").write_text(traceback.format_exc())
                 if action.shape != (2,9) or not np.isfinite(action).all() or np.any(np.abs(action)>1):
                     raise ValueError("Invalid action: expected finite (2,9) within [-1,1]")
                 obs, _, terminated, truncated, _ = env.step(action)
@@ -209,6 +229,7 @@ def main():
     p.add_argument("--save-success", action="store_true")
     p.add_argument("--save-failure", action="store_true", help="Save terminal non-success state for local inspection, without settling")
     p.add_argument("--settle-steps", type=int, default=20)
+    p.add_argument("--contact-diagnostics", action="store_true", help="Save synchronized public RGB-D and geometric overlays at grasp transitions")
     p.add_argument("--debug-views", action="store_true", help="Human-only external camera PNGs at phase transitions and endpoints")
     p.add_argument("--debug-robot", type=int, choices=(0,1), default=None, help="Override automatic camera tracking robot selection")
     p.add_argument("--debug-size", type=int, choices=(256,512,768), default=512)
