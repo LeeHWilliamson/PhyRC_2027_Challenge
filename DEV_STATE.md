@@ -1,6 +1,6 @@
 # DEV_STATE.md — PhyRC Stage 1 sprint
 
-**Snapshot:** 2026-12-13, early afternoon Central time, before the result of dual tabletop navigation v4.
+**Snapshot:** 2026-12-13, early afternoon Central time, after reviewing dual tabletop navigation v4.
 **Active branch:** `dual-tabletop-pickup` (forked from main). Main preserves the earlier suspended-grasp strategy.
 **Team:** Lee (local simulation, manual manipulation, physical insight) and Brobot (implementation, analysis, diagnostics).
 **Read first:** [AGENTS.md](AGENTS.md), [competition rules](docs/competition/RULES.md), [policy guide](docs/competition/POLICY.md).
@@ -44,7 +44,7 @@ Current provisional geometry: 0.83 m base-to-target standoff; 0.045 m inset alon
 | v1 | 489 steps; no translation, no feasible assignment; 1161 hits | Offline inspection: fresh map 422 hits, 8/8 route checks feasible; reconstructed persistent map 1154 saved hits, 0/8 feasible. Both starting cells inflated-blocked, destinations/corridors clear. |
 | v2 | 1059 steps, 52.95 sim s; robot 1 positioned (2.35 cm, 0.017 deg); robot 0 stopped 1.15 m from goal | Fresh allocation + expiring hits fixed initial allocation; later waypoint blocked, replan rejected 1 step later. |
 | v3 | 1225 steps, 61.25 sim s; robot 1 positioned (2.52 cm, 0.021 deg); robot 0 stopped 0.645 m from goal | Supported depth filter and consistent segment checks improved travel. Fresh coherent head-height cluster remains. |
-| v4 | Result unknown at this snapshot | Same seed, diagnostic-only changes, extra screenshots/failure checkpoint. Read output when available; no intentional navigation behavior change. |
+| v4 | 1226 steps, 61.30 sim s, 793.17 wall s; robot 1 positioned (2.42 cm, 0.0176 deg); robot 0 stopped 0.643 m from goal; failure checkpoint saved | Same failure reproduced. All 8 blocking depth samples from robot 1 head camera (4), fresh at step 1226; annotated pixels on robot 0 upper assembly. Cross-observation established. |
 
 V1 offline script dev_tools/inspect_dual_navigation.py reconstructs map from saved PPM and final.npz. Its original model reflects v1; do not assume it exactly reproduces later versions. PPM markers can obscure cells.
 
@@ -52,7 +52,7 @@ Changes through v3:
 - ac580f0: fresh map at allocation, obstacle TTL 20 steps (~1 sim second), refresh every 10 steps, keep accumulated seen mask. Temporary unseen real obstacles can expire; don't equate unknown with safe.
 - 622f131: reuse supported 3D depth filtering (3 samples in neighboring 5 cm voxels) and wrist mask, retain elevated obstacles for navigation, segment/corner checks and waypoint validation, detailed collision coordinates. Existing geometric mask approximates base radius 0.30 m below 0.32 m height, column radius 0.18 m from 0.32 to 1.65 m, arm/gripper capsules. This is imperfect and may not cover head.
 
-## 6. Immediate blocker — likely robot self-observation
+## 6. Immediate blocker — cross-observation of robot 0
 
 V3 robot 0 at [-1.788751, -0.661674] m, target waypoint [-1.802180, -0.687427] m. Robot 1 already parked facing robot 0's destination. Active robot yaw error ~95.6 degrees. Replan failed at step 1225, start raw=false, inflated=true, partner=false. Blocking raw cell centers [-1.652180, -0.537427], [-1.652180, -0.487427], age 0. Seven supporting world-space points:
 
@@ -64,22 +64,27 @@ V3 robot 0 at [-1.788751, -0.661674] m, target waypoint [-1.802180, -0.687427] m
     [-1.628273, -0.531587, 1.533984]
     [-1.637063, -0.505741, 1.533917]
 
-Head optical origin calibration height ~1.562 m. Cluster near robot 0 (~0.20 m horizontally) lies outside the approximate 0.18 m column mask, consistent with upper robot assembly. External screenshot showed no obvious corresponding freestanding obstacle. **Leading hypothesis, NOT confirmed:** robot 1's head sees robot 0's head/upper assembly; leaked depth enters shared grid, inflation makes robot 0 obstruct itself. Robot 0 could instead be detecting its own geometry; camera projection error is another possibility. Point coherence and age argue against merely stale/isolated noise. Do not claim camera identity until diagnostic confirms.
+Head optical origin calibration height ~1.562 m. V4 reproduces the failure essentially exactly and establishes the source:
+- Active robot 0 at [-1.788625, -0.661658] m; same waypoint and raw contributor cells as v3. Start raw=false, inflated=true, partner=false.
+- All 8 supported points came from camera 4 (robot 1 head), age 0 at step 1226. No contributions from camera 3. Pixels u=249–255, v=0–6. Annotated screenshot highlights visible robot 0 upper assembly at top-right of robot 1 image. This is cross-observation leaking past robot masking, not a stale hit or isolated pixel.
+- Robot 0 base-frame XYZ range: x=-0.1615 to -0.1092 m, y=0.1306 to 0.1444 m, z=1.5388 to 1.5734 m. Horizontal radius ~0.1803–0.2076 m (all outside 0.18 m column mask). World z=1.5339–1.5684 m. The exact head/upper assembly component boundary still needs verification from published geometry.
+- Report: output/experiments/dual_tabletop_navigation_v4/trial_0000/report.json, history replan at step 1226, obstacle_source_samples. Exact source frame overlay: debug_views/final_occupancy_obstacle_step1226_head1.ppm. Report confirms failure_checkpoint_saved=true; slot_failure.npz available for inspection.
+- No policy correction has been committed after v4. The diagnostics worked. Do not spend another simulator run merely confirming the same source.
 
 Next actions:
-1. Read v4 report and annotated source images; inspect obstacle_source_counts_by_camera and obstacle_source_samples (camera index 3/4, original pixel/RGB, world coordinates, both robot-relative frames, age and observation step). Compare source pixels to the actual component. Check failure checkpoint manually if helpful. If v4 succeeds, save checkpoint and move on; do not keep tuning navigation unnecessarily.
-2. If cross-observation confirmed, derive a specific upper assembly self-mask from published robot geometry + public poses, using robot-relative measurements to validate. Apply consistently to both cameras/robots. Retain explicit partner exclusion. Do not erase arbitrary nearby environmental points. If evidence instead indicates planner/executor mismatch, address that directly.
+1. Inspect published robot upper assembly geometry and derive a targeted head self-mask in robot base coordinates. Use the measured ranges above to validate. Prefer a small height-limited geometric mask over increasing the entire column radius or ignoring all high obstacles. Verify actual geometry and projection; don't use privileged scene data to generate action targets.
+2. Apply the mask consistently to both robots and both cameras, retain explicit partner exclusion, and do not erase unrelated environmental points. Consider stale robot-derived cells only if subsequent evidence warrants it. No navigation redesign or arbitrary inflation adjustment required for this specific failure.
 3. Use saved RGB-D for offline validation before another expensive run where feasible. Confirm the fix removes the offending points while retaining genuine tables/obstacles. Then rerun same seed, verify both poses, and test other seeds. Avoid multiple speculative changes at once.
 4. Implement cooperative tabletop grasp from successful navigation checkpoint. First close at table height, retract slightly, update second target, close second, coordinated lift. Verify actual grip retention and opening, not merely commanded closure.
 5. Integrate existing expansion/transport/rotation, develop dressing/threading, test end-to-end and package. Time-box stage investigations to preserve time for dressing.
 
-## 7. Diagnostic improvements committed since v3 (not simulator-tested at snapshot)
+## 7. Diagnostic improvements committed since v3
 
 - cda3499, 0efed29: added robot0_top, robot1_top, shirt_top, shirt_front45 screenshots and optional --save-failure. Original wrist-relative side/front/oblique views remain. Non-success terminal states saved without settling to slot_failure.npz; Python errors may not reach serializer.
 - 9b95acc: robot markers now one grid cell (pure visualization).
 - 3a731d1, 17eebc4: garment cameras use live simulator cloth vertices for human-only debug centering; approximate mesh/PCA direction, not guaranteed exact hem side. No dependence on policy detecting shirt. No privileged info passed to policy.
 - 99e5fe1, 507b68b: preserve source camera/pixel through support filter, retain latest per-cell/per-camera source records for TTL, annotate magenta pixels in exact cached source RGB at replan. Report caps detailed rows at 300 per event, counts cover all. Latest collision frames exported alongside map snapshots. Does NOT yet fix the head mask.
-- Be aware extra render products and logging may add overhead; check new harness actually works before interpreting controller failure.
+- V4 completed with camera attribution, annotated source pixels and failure serialization working; report confirms failure_checkpoint_saved=true. Lee supplied annotated camera 4 screenshot. Not every added camera angle or GUI restoration has been independently checked. Wall time increased from ~673 s to ~793 s; extra diagnostics/rendering may contribute.
 
 ## 8. Running experiments and reviewing artifacts
 
@@ -97,7 +102,7 @@ PARAMS=$(python3 -c 'import json; d=json.load(open("output/dev_calibration/head_
   --settle-steps 20 --debug-views --debug-size 512 --log-every 20 \
   --save-success --save-failure
 ```
-V4 may already be running/completed; use a new output directory for any repeat. Actual argparse flag is --seeds (plural); mutually exclusive with --slot. Restore for stage-specific tests by replacing --seeds 47 with --slot /output/experiments/<run>/trial_0000/slot_stage.npz (or slot_failure.npz for inspection/recovery experiments). Harness uses official serializer and passes only public obs to controller. Controller interface: make_controller(params), reset(), status(obs), __call__(obs), diagnostics(obs); optional save_debug_map(obs,path).
+V4 is complete. For a repeat after a targeted fix, use a new output directory (e.g. dual_tabletop_navigation_v5). Actual argparse flag is --seeds (plural); mutually exclusive with --slot. Restore for stage-specific tests by replacing --seeds 47 with --slot /output/experiments/<run>/trial_0000/slot_stage.npz (or slot_failure.npz for inspection/recovery experiments). Harness uses official serializer and passes only public obs to controller. Controller interface: make_controller(params), reset(), status(obs), __call__(obs), diagnostics(obs); optional save_debug_map(obs,path).
 
 Artifacts: report.json, trace.jsonl, initial.npz/final.npz (public observations), per-camera PPMs, debug_views/ with phase transition/end images and occupancy maps; settled.npz/slot_stage.npz on validated success, slot_failure.npz on saved terminal failure. Source commit may appear null inside Docker; controller SHA256 is logged. Inspect exact files locally.
 
@@ -113,6 +118,6 @@ For a failure checkpoint, use trial folder as STATE_DIR and slot name failure if
 
 ## 9. Handoff checklist
 
-Read AGENTS.md. Check the latest Git state and v4 outcome. Do not rehash old suspended seam debugging or invent a new mapping architecture. Identify the blocking sensor return, fix a verified cause, then get both robots to the table and grasp. Preserve useful checkpoints. Keep Lee informed of actual results, uncertainties and decisions; challenge each other's ideas when appropriate.
+Read AGENTS.md. Check the latest Git state and the confirmed v4 findings above. Do not rehash old suspended seam debugging or invent a new mapping architecture. Identify the blocking sensor return, fix a verified cause, then get both robots to the table and grasp. Preserve useful checkpoints. Keep Lee informed of actual results, uncertainties and decisions; challenge each other's ideas when appropriate.
 
 Update this file after meaningful experimental results, not every small edit.
