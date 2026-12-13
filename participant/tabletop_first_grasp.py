@@ -1,0 +1,230 @@
+"""G2: acquire one side of table-supported shirt, other robot stays open.
+Public observations only. Success is a visual retention proxy, not attachment truth.
+"""
+import numpy as np
+from dual_tabletop_pregrasp import DualTabletopPregrasp
+from controller import bounded_position, Stable
+from geometry import rotation_wxyz, world_to_base
+from pickup_policy import cloud
+from rolling_pickup import garment_local
+
+class FirstGrasp(DualTabletopPregrasp):
+    def __init__(self,params):
+        self.edge_gap=float(params.get("edge_gap_m",.025))
+        self.pull=float(params.get("retention_pull_m",.035))
+        self.probe=float(params.get("retention_lift_m",.035))
+        self.contact_clearance=float(params.get("contact_clearance_m",.003))
+        if not .015<=self.edge_gap<=.04 or not .02<=self.pull<=.05 or not .02<=self.probe<=.05 or not 0<=self.contact_clearance<=.01:
+            raise ValueError("Invalid G2 parameters")
+        super().__init__(params)
+
+    def reset(self):
+        super().reset()
+        self.close_sent=False; self.contact_count=0
+        self.visual_history=[]; self.contact_history=[]; self.transitions=[]
+        self.max_tracking_lag=0.; self.last_visual=None
+
+    def change(self,phase):
+        self.transitions.append(dict(step=self.total,phase=phase))
+        super().change(phase)
+
+    def initialize(self,obs):
+        super().initialize(obs)
+        if self.phase=="failure": return
+        i=self.robot
+        tips,mid,vertical=self.measure(obs,i)
+        if vertical<.9 or self.geometry(obs,i)-self.surface[i]<.05:
+            self.fail("Expected rolled open hover from G1"); return
+        pose=obs["base_pose_world"][i]
+        ctl=np.asarray(obs["controller_target"][i],float)
+        self.fixed_wrist=np.asarray(obs["controller_target"])[:,2:5].copy()
+        self.other_ctl=np.asarray(obs["controller_target"][0,:5]).copy()
+        self.initial_arm=float(ctl[1])
+        self.initial_mid=mid.copy()
+        # Measure near edge from both cameras in active robot base frame.
+        p=self.cloth_world(obs,blue_only=False)
+        local=(p-pose[:3])@rotation_wxyz(pose[3:])
+        lower=world_to_base(tips[np.argmin(tips[:,2])],pose)
+        band=local[(abs(local[:,1]-lower[1])<.035)&
+                   (abs(p[:,2]-self.surface[i])<.045)]
+        if len(band)<15:
+            self.fail("Insufficient garment points in insertion corridor"); return
+        edge=float(np.quantile(band[:,0],.05))
+        retract=float(lower[0]-edge+self.edge_gap)
+        if not .015<=retract<=.20 or ctl[1]-retract<0:
+            self.fail("Observed edge outside feasible retraction range"); return
+        self.arm_goal=float(ctl[1]-retract)
+        # Return approximately to demonstrated hover reach, not a fixed 9 cm scoop.
+        self.insert_goal=self.initial_arm
+        self.insert_distance=self.insert_goal-self.arm_goal
+        self.close_distance=max(.012,min(self.insert_distance-.008,self.edge_gap+.008))
+        self.baseline_cloud=self.cloth_world(obs)
+        self.baseline_local_upper=self.local_upper(self.baseline_cloud,mid)
+        self.result.update(edge_base_x_m=edge,edge_corridor_points=len(band),
+            planned_retraction_m=retract,arm_retracted_target_m=self.arm_goal,
+            insertion_target_m=self.insert_goal,planned_insertion_m=self.insert_distance,
+            close_after_measured_insertion_m=self.close_distance,
+            initial_tip_midpoint_world_m=mid.tolist(),baseline_local_upper_m=self.baseline_local_upper)
+        self.reference(obs); self.change("retract")
+
+    def cloth_world(self,obs,blue_only=True):
+        if blue_only:
+            return np.concatenate([cloud(obs,j,self.matrix) for j in (0,1)])
+        out=[]
+        for j in (0,1):
+            pose=obs["base_pose_world"][j]
+            out.append(garment_local(obs,j,self.matrix)@rotation_wxyz(pose[3:]).T+pose[:3])
+        return np.concatenate(out)
+
+    def local_upper(self,p,mid):
+        near=p[np.linalg.norm(p[:,:2]-mid[:2],axis=1)<.10]
+        return float(np.quantile(near[:,2],.95)) if len(near)>=10 else float(self.surface[self.robot])
+
+    def visual(self,obs):
+        i=self.robot
+        tips,mid,_=self.measure(obs,i)
+        p=self.cloth_world(obs)
+        # Small elevated patch near the gripper, while most visible fabric stays low.
+        high=max(self.surface[i]+.018,self.baseline_local_upper+.012)
+        near=p[(np.linalg.norm(p[:,:2]-mid[:2],axis=1)<.095)&
+               (abs(p[:,2]-mid[2])<.09)&(p[:,2]>high)]
+        low=p[abs(p[:,2]-self.surface[i])<.035]
+        gap=float(np.linalg.norm(tips[0]-tips[1]))
+        return dict(elevated_near_pixels=int(len(near)),table_height_pixels=int(len(low)),
+                    visible_blue_points=int(len(p)),fingertip_origin_distance_m=gap,
+                    elevated_threshold_m=float(high),local_upper_m=self.local_upper(p,mid))
+
+    def retained(self,e):
+        # Require a locally raised patch AND substantial remaining low fabric.
+        return e["elevated_near_pixels"]>=8 and e["table_height_pixels"]>=30
+
+    def status(self,obs):
+        if self.phase=="init": self.initialize(obs)
+        if self.phase=="success":
+            e=self.visual(obs); self.last_visual=e
+            if not bool(np.asarray(obs["gripper_close_command"][1]).item()) or bool(np.asarray(obs["gripper_close_command"][0]).item()) or not self.retained(e):
+                self.fail("Retention proxy lost during settling")
+        return self.phase if self.phase in ("success","failure") else "running"
+
+    def __call__(self,obs):
+        a=np.zeros((2,9),np.float32)
+        if self.status(obs)!="running": return a
+        self.total+=1; self.n+=1
+        self.transforms=self.model.prepare(obs,runtime=True)
+        if self.model.runtime_hold or any(any(v["finger_mismatch"]) for v in self.model.last_validation):
+            if len(self.events)<100:
+                self.events.append(dict(step=self.total,phase=self.phase,validation=self.model.last_validation,
+                    measured_grasp_pose_base=np.asarray(obs["grasp_pose_base"]).tolist(),
+                    measured_fingertip_position_base=np.asarray(obs["fingertip_position_base"]).tolist()))
+        i=self.robot
+        pose=obs["base_pose_world"][i]
+        tips,mid,vertical=self.measure(obs,i)
+        ctl=np.asarray(obs["controller_target"][i],float)
+        pending=self.pending(obs)
+        low=self.geometry(obs,i)
+        surface=self.surface[i]
+        closed=np.asarray(obs["gripper_close_command"]).reshape(2)
+        if closed[0] or (closed[i] and not self.close_sent):
+            self.fail("Unexpected gripper intent"); return a
+        for j,p in enumerate(obs["base_pose_world"]):
+            if np.linalg.norm(p[:2]-self.start[j,:2])>.035 or abs(p[2]-self.start[j,2])>.018 or rotation_wxyz(p[3:])[2,2]<.995:
+                self.fail("Base displacement or tilt guard"); return a
+        if np.max(abs(np.asarray(obs["controller_target"])[:,2:5]-self.fixed_wrist))>.025 or np.max(abs(obs["controller_target"][0,:5]-self.other_ctl))>.02:
+            self.fail("Unexpected wrist or waiting robot target change"); return a
+        if self.n>300:
+            self.fail("Acquisition phase timeout"); return a
+        self.max_tracking_lag=max(self.max_tracking_lag,float(np.max(abs(pending))))
+        if self.close_sent: a[i,8]=1.
+        if self.total%10==0:
+            self.contact_history.append(dict(step=self.total,phase=self.phase,lowest_mesh_m=float(low),
+                lower_tip_origin_m=float(tips[:,2].min()),pending_m=pending.tolist(),arm_target_m=float(ctl[1])))
+        if self.phase=="retract":
+            a[i,4]=np.clip(4*(self.arm_goal-ctl[1])/1.21,-.08,.08)
+            if self.stable.update(abs(ctl[1]-self.arm_goal)<.005 and abs(pending[1])<.01):
+                self.reference(obs); self.prev_low=low; self.change("descend"); a[i,4]=0
+        elif self.phase=="descend":
+            speed=(low-self.prev_low)/.05; self.prev_low=low
+            if low<surface-.025 or pending[0]<-.035 or ctl[0]<self.ref_ctl[0]-.20:
+                self.fail("Descent exceeded compliance/travel budget"); return np.zeros_like(a)
+            contact=(pending[0]<-.010 and abs(speed)<.012 and low<surface+.025)
+            self.contact_count=self.contact_count+1 if contact else 0
+            ready=abs(low-surface-self.contact_clearance)<.007 and abs(pending[0])<.012 and abs(speed)<.012
+            if self.contact_count>=5 or self.stable.update(ready):
+                self.result.update(contact_mode="probable_compliance" if self.contact_count>=5 else "geometric_clearance",
+                    contact_lowest_mesh_m=float(low),contact_tip_origins_world_m=tips.tolist(),contact_lag_m=float(pending[0]))
+                self.contact_pending=float(pending[0])
+                self.reference(obs); self.insert_start=float(obs["grasp_pose_base"][i,0]); self.change("insert")
+            elif pending[0]>-.018 and not self.contact_count:
+                a[i,3]=bounded_position(surface+self.contact_clearance-low,pending[0],1.54,.025,3.)
+        elif self.phase=="insert":
+            # Deliberate near-table contact is allowed for fingers only.
+            if low<surface-.030 or self.contact_pending+pending[0]<-.04 or abs(pending[1])>.04:
+                self.fail("Insertion exceeded compliance budget"); return np.zeros_like(a)
+            travel=float(obs["grasp_pose_base"][i,0]-self.insert_start)
+            self.result["measured_insertion_m"]=travel
+            a[i,4]=np.clip(4*(self.insert_goal-ctl[1])/1.21,0.,.05)
+            if travel>=self.close_distance:
+                self.close_sent=True; a[i,8]=1.
+            if self.stable.update(abs(ctl[1]-self.insert_goal)<.005 and abs(pending[1])<.012):
+                if not self.close_sent:
+                    self.fail("Insertion ended before closure threshold"); return np.zeros_like(a)
+                self.change("close_hold"); a[i,4]=0
+        elif self.phase=="close_hold":
+            if self.n>=20:
+                self.reference(obs); self.probe_goal=float(mid[2]+self.probe); self.change("probe")
+        elif self.phase=="probe":
+            a[i,3]=bounded_position(self.probe_goal-mid[2],pending[0],1.54,.035,4.)
+            if self.stable.update(abs(self.probe_goal-mid[2])<.008 and abs(pending[0])<.012):
+                self.reference(obs); self.pull_goal=float(max(0.,ctl[1]-self.pull)); self.change("pull"); a[i,3]=0
+        elif self.phase=="pull":
+            a[i,4]=np.clip(4*(self.pull_goal-ctl[1])/1.21,-.035,0.)
+            if self.stable.update(abs(ctl[1]-self.pull_goal)<.005 and abs(pending[1])<.012):
+                self.change("verify"); a[i,4]=0
+        elif self.phase=="verify":
+            e=self.visual(obs); self.last_visual=e
+            self.visual_history.append(dict(step=self.total,**e))
+            if self.stable.update(self.retained(e)):
+                self.change("success")
+            elif self.n>=60:
+                self.fail("No stable visual retention proxy; inspect actual grasp")
+        if self.phase=="failure": return np.zeros_like(a)
+        # Check non-finger components on observed nonfabric depth. The lower
+        # finger is intentionally near the table in descend/insert/close.
+        if np.any(a[i,3:5]) and not self.contact_sweep(obs,a):
+            self.refresh(obs)
+            if not self.contact_sweep(obs,a):
+                self.fail("Observed non-contact component sweep obstruction")
+                return np.zeros_like(a)
+        return a
+
+    def contact_sweep(self,obs,a):
+        i=self.robot
+        if self.map_step<0 or self.total-self.map_step>=5: self.refresh(obs)
+        p=self.grid.obstacle_points
+        pose=obs["base_pose_world"][i]
+        local=(p-pose[:3])@rotation_wxyz(pose[3:])
+        q=np.asarray(obs["joint_position"][i],float)
+        dq=np.zeros(13); dq[3]=a[i,3]*1.54*.10; dq[4:8]=a[i,4]*1.21*.10/4
+        current=self.physical.transforms(q)
+        for fraction in (.5,1.):
+            future=self.physical.transforms(q+fraction*dq)
+            for link,name,lo,hi in self.physical.boxes:
+                if np.allclose(current[link],future[link],atol=1e-7): continue
+                if self.phase in ("descend","insert","close_hold") and "gripper_finger" in name: continue
+                t=future[link]
+                xyz=(local-t[:3,3])@t[:3,:3]
+                hit=np.all((xyz>=lo-.006)&(xyz<=hi+.006),axis=1)
+                if np.any(hit):
+                    self.last_sweep=dict(component=name,phase=self.phase,step=self.total,points_world_m=p[hit][:30].tolist())
+                    return False
+        return True
+
+    def diagnostics(self,obs):
+        d=super().diagnostics(obs)
+        d.update(close_sent=self.close_sent,transitions=self.transitions,contact_history=self.contact_history,
+                 max_tracking_lag_m=self.max_tracking_lag,visual_history=self.visual_history,
+                 retention_proxy=self.last_visual,retention_confirmed_by="public visual proxy only")
+        return d
+
+def make_controller(params):
+    return FirstGrasp(params)
