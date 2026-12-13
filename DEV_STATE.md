@@ -121,3 +121,38 @@ For a failure checkpoint, use trial folder as STATE_DIR and slot name failure if
 Read AGENTS.md. Check the latest Git state and the confirmed v4 findings above. Do not rehash old suspended seam debugging or invent a new mapping architecture. Identify the blocking sensor return, fix a verified cause, then get both robots to the table and grasp. Preserve useful checkpoints. Keep Lee informed of actual results, uncertainties and decisions; challenge each other's ideas when appropriate.
 
 Update this file after meaningful experimental results, not every small edit.
+
+
+## 10. Update after v5 — current next action (supersedes v4-only next steps above)
+
+- Head mask implemented and static mesh audit confirmed upper assembly coverage: head radius 0.211446 m, z=1.499225..1.599205 m. Mask remains radius .24, z=1.48..1.65. Base housing/wheels maximum radius ~.214785 m; tightened base mask radius .24, upper z .24, column lower z .24. Planner inflation .26 and partner exclusion .52 unchanged.
+- V5 seed 47 failed at step 975 (48.75 sim s, 629.70 wall s), robot 1 final approach, ~.151 m from goal, no completed robots. All four fresh blocking points came from robot 0 head (camera 3), pixels u=0/3, v=177/180. Robot 1 local positions:
+  [0.1852992,-0.0119628,0.2910976], [0.1988680,0.0004829,0.2750669],
+  [0.1826840,-0.0253684,0.2678917], [0.1958028,-0.0125763,0.2509890].
+  They fall outside tightened base and column masks. Screenshot suggests moving wrist assembly, exact component not verified. Do not simply raise base cylinder or reduce collision clearance. Saved final.npz and report.json in output/experiments/dual_tabletop_navigation_v5/trial_0000.
+- Passive telemetry committed after v5 launch: trajectories, stall classes, approximate observed clearance history; not yet validated in Isaac. Telemetry arm/head clearance currently uses old approximate envelopes, NOT the new articulated link boxes.
+- New architecture: participant/robot_mask_model.py computes link-local box transforms from public measured 13-joint positions using exported static USD joint frames, validates grasp and fingertip public observations (2.5 cm / 5 deg tolerance), applies boxes for both robots before depth obstacle support filtering. Static base/mast/head masks retained. Moving boxes use .025 m default padding. New mask enabled in dual tabletop navigation only; older stages remain legacy until validated. Partner exclusion remains base-only and local sweep checker still approximate; no claim of articulated robot-robot collision certification.
+- Export dev_tools/export_robot_mask_model.py from published robot asset only; no live scene. Runtime model path mandatory for dual controller. Model SHA and public anchor errors in diagnostics. Export/actual FK not executed yet; static joint graph and actual runtime conventions must pass offline checks before v6. No privileged shirt/human/chair data in policy. Do not use report or snapshots as runtime inputs.
+- Run offline synthetic and actual v5 regression first:
+  ```bash
+  git pull origin dual-tabletop-pickup
+  python3 dev_tools/test_robot_mask_model.py
+  ./run.sh python /project/dev_tools/export_robot_mask_model.py
+  V5=output/experiments/dual_tabletop_navigation_v5/trial_0000
+  python3 dev_tools/validate_robot_mask_model.py \
+    --model output/dev_calibration/robot_mask_model.json \
+    --snapshot "$V5/initial.npz" "$V5/final.npz" \
+    --failure-report "$V5/report.json" --expect-all-filtered \
+    --output output/dev_calibration/robot_mask_validation_v5.json
+  ```
+  Stop if exporter, anchor validation, or four-point regression fails. Share errors/model/validation report. If passes, fresh seed 47 v6:
+  ```bash
+  PARAMS=$(python3 -c 'import json; d=json.load(open("output/dev_calibration/head_camera.json")); d["robot_mask_model_path"]="/output/dev_calibration/robot_mask_model.json"; print(json.dumps(d,separators=(",",":")))')
+  ./run.sh python /project/dev_tools/stage_runner.py \
+    --controller /project/participant/dual_tabletop_navigation.py \
+    --output /output/experiments/dual_tabletop_navigation_v6 \
+    --params "$PARAMS" --seeds 47 --repeats 1 --steps 5000 \
+    --settle-steps 20 --debug-views --debug-size 512 --log-every 20 \
+    --save-success --save-failure
+  ```
+- Once bilateral navigation succeeds, validate on varied seeds, then cooperative tabletop acquisition. Include exported constant robot-only model and provenance in eventual submission packaging; no runtime USD dependency or development report dependency.
