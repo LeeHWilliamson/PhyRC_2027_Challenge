@@ -26,6 +26,10 @@ class FirstGrasp(DualTabletopPregrasp):
         self.max_tracking_lag=0.; self.last_visual=None
         self.contact_seek_start=None; self.contact_seek_steps=0
         self.open_gap_reference=None; self.contact_evidence=None
+        self.recovery_events=[]; self.recovery_count=0; self.retention_retry=False
+        self.recovery_resume=None; self.recovery_reason=None; self.recovery_goal=None
+        self.seek_progress_step=0; self.seek_best_low=None; self.table_reobserved=False
+        self.pressure_reference=None; self.clearance_warning_step=-100
 
     def change(self,phase):
         self.transitions.append(dict(step=self.total,phase=phase))
@@ -48,22 +52,32 @@ class FirstGrasp(DualTabletopPregrasp):
         p=self.cloth_world(obs,blue_only=False)
         local=(p-pose[:3])@rotation_wxyz(pose[3:])
         lower=world_to_base(tips[np.argmin(tips[:,2])],pose)
-        band=local[(abs(local[:,1]-lower[1])<.035)&
+        bounds=self.lower_finger_bounds(obs)
+        # Use the entire lower finger's lateral footprint, plus a small
+        # margin, rather than just a corridor through the tip origin.
+        band=local[(local[:,1]>=min(lower[1]-.035,bounds["lo_base_m"][1]-.008))&
+                   (local[:,1]<=max(lower[1]+.035,bounds["hi_base_m"][1]+.008))&
                    (abs(p[:,2]-self.surface[i])<.045)]
         if len(band)<15:
             self.fail("Insufficient garment points in insertion corridor"); return
         edge=float(np.quantile(band[:,0],.05))
-        retract=float(lower[0]-edge+self.edge_gap)
+        origin_retract=float(lower[0]-edge+self.edge_gap)
+        retract=float(max(lower[0],bounds['hi_base_m'][0])-edge+self.edge_gap)
         if not .015<=retract<=.20 or ctl[1]-retract<0:
             self.fail("Observed edge outside feasible retraction range"); return
         self.arm_goal=float(ctl[1]-retract)
         # Return approximately to demonstrated hover reach, not a fixed 9 cm scoop.
         self.insert_goal=self.initial_arm
         self.insert_distance=self.insert_goal-self.arm_goal
-        self.close_distance=max(.012,min(self.insert_distance-.008,self.edge_gap+.008))
+        # Preserve the original closure location relative to the garment
+        # edge; extra envelope-driven retraction is extra approach travel.
+        self.close_distance=max(.012,min(self.insert_distance-.008,
+            self.edge_gap+.008+max(0.,retract-origin_retract)))
         self.baseline_cloud=self.cloth_world(obs)
         self.baseline_local_upper=self.local_upper(self.baseline_cloud,mid)
         self.result.update(edge_base_x_m=edge,edge_corridor_points=len(band),
+            initial_lower_finger_bounds=bounds,origin_only_retraction_m=origin_retract,
+            envelope_extra_retraction_m=float(retract-origin_retract),
             planned_retraction_m=retract,arm_retracted_target_m=self.arm_goal,
             insertion_target_m=self.insert_goal,planned_insertion_m=self.insert_distance,
             close_after_measured_insertion_m=self.close_distance,
@@ -76,12 +90,63 @@ class FirstGrasp(DualTabletopPregrasp):
         self.result.update(table_estimate=table_stats,table_surface_m=self.table_z,
             fabric_above_table_m=float(self.surface[i]-self.table_z),
             descent_goal_mesh_m=float(self.table_z+self.contact_clearance),
-            contact_strategy="slow bounded contact seeking",
-            contact_seek_max_extra_target_m=.012,
+            contact_strategy="progress-aware contact seeking with bounded recovery",
+            contact_seek_max_extra_target_m=None,
+            contact_seek_stall_timeout_s=3.,
             contact_seek_max_lag_m=.012,
             contact_deflection_threshold_m=.002,
             contact_deflection_table_proximity_m=.002)
         self.reference(obs); self.change("retract")
+
+    def lower_finger_bounds(self,obs):
+        i=self.robot
+        pose=obs["base_pose_world"][i]
+        tips=self.tips(obs,i)
+        j=int(np.argmin(tips[:,2]))
+        # Public tip order is validated against model anchors. Select the
+        # lower side by actual world height, not by fixed left/right identity.
+        side=("left","right")[j]
+        names=("gripper_finger_"+side+"_link","gripper_fingertip_"+side+"_link")
+        corners=[]; components=[]
+        for link,name,lo,hi in self.physical.boxes:
+            if name not in names: continue
+            t=self.transforms[i][link]
+            c=np.array([[x,y,z] for x in (lo[0],hi[0]) for y in (lo[1],hi[1]) for z in (lo[2],hi[2])])
+            corners.append(c@t[:3,:3].T+t[:3,3])
+            components.append(name)
+        if not corners: raise ValueError("Missing lower finger envelope")
+        c=np.concatenate(corners)
+        origin=world_to_base(tips[j],pose)
+        return dict(side=side,components=sorted(set(components)),lo_base_m=c.min(axis=0).tolist(),
+            hi_base_m=c.max(axis=0).tolist(),tip_origin_base_m=origin.tolist(),
+            forward_overhang_m=float(c[:,0].max()-origin[0]))
+
+    def reobserve_table(self,obs,reason):
+        i=self.robot
+        tips=self.tips(obs,i); pose=obs["base_pose_world"][i]
+        lower=world_to_base(tips[np.argmin(tips[:,2])],pose)
+        event=dict(step=self.total,phase=self.phase,reason=reason,old_table_m=self.table_z)
+        try:
+            height,stats=self.estimate_table(obs,lower,self.edge_x)
+            event.update(new_table_m=height,estimate=stats)
+            # Large shifts are uncertainty, not a new trusted target.
+            if abs(height-self.table_z)<=.025:
+                self.table_z=height
+                event["accepted"]=True
+            else: event["accepted"]=False
+        except ValueError as exc:
+            event.update(accepted=False,error=str(exc))
+        self.recovery_events.append(event)
+
+    def recover(self,obs,reason,resume):
+        if self.recovery_count>=2:
+            self.fail("Recovery budget exhausted: "+reason); return
+        self.recovery_count+=1
+        self.recovery_reason=reason; self.recovery_resume=resume
+        self.recovery_events.append(dict(step=self.total,phase=self.phase,reason=reason,
+            action="unload lift/arm targets, reobserve and retry",resume=resume))
+        self.recovery_goal=None
+        self.change("unload")
 
     def estimate_table(self,obs,lower,edge):
         # Exposed nonfabric support near the insertion corridor, not a
@@ -186,8 +251,13 @@ class FirstGrasp(DualTabletopPregrasp):
                 self.fail("Base displacement or tilt guard"); return a
         if np.max(abs(np.asarray(obs["controller_target"])[:,2:5]-self.fixed_wrist))>.025 or np.max(abs(obs["controller_target"][0,:5]-self.other_ctl))>.02:
             self.fail("Unexpected wrist or waiting robot target change"); return a
-        if self.n>300:
-            self.fail("Acquisition phase timeout"); return a
+        if self.n>400:
+            if self.phase in ("descend","insert"):
+                self.recover(obs,"No convergence before phase budget",self.phase)
+            else: self.fail("Acquisition phase timeout")
+            return a
+        if self.total>1600:
+            self.fail("Overall acquisition/recovery budget exhausted"); return a
         self.max_tracking_lag=max(self.max_tracking_lag,float(np.max(abs(pending))))
         if self.close_sent: a[i,8]=1.
         if self.total%10==0 or self.phase in ("descend","insert","close_hold"):
@@ -201,13 +271,37 @@ class FirstGrasp(DualTabletopPregrasp):
         if self.phase=="retract":
             a[i,4]=np.clip(4*(self.arm_goal-ctl[1])/1.21,-.08,.08)
             if self.stable.update(abs(ctl[1]-self.arm_goal)<.005 and abs(pending[1])<.01):
+                bounds=self.lower_finger_bounds(obs)
+                clearance=float(self.edge_x-bounds["hi_base_m"][0])
+                self.result.update(retracted_lower_finger_bounds=bounds,retracted_envelope_clearance_m=clearance)
+                # Recheck the achieved physical envelope, correct a small
+                # residual rather than assume that the setpoint was reached.
+                if clearance<self.edge_gap-.007:
+                    extra=self.edge_gap-clearance
+                    if ctl[1]-extra<0 or self.initial_arm-(ctl[1]-extra)>.20:
+                        self.fail("Insufficient reachable finger-envelope clearance"); return a
+                    self.arm_goal=float(ctl[1]-extra)
+                    self.close_distance+=extra
+                    self.result.update(arm_retracted_target_m=self.arm_goal,
+                        planned_retraction_m=self.initial_arm-self.arm_goal,
+                        planned_insertion_m=self.insert_goal-self.arm_goal,
+                        close_after_measured_insertion_m=self.close_distance)
+                    self.reference(obs); self.change("retract"); a[i,4]=0
+                    return a
                 self.open_gap_reference=float(np.linalg.norm(tips[0]-tips[1]))
                 self.result["open_gap_reference_m"]=self.open_gap_reference
                 self.reference(obs); self.prev_low=low; self.change("descend"); a[i,4]=0
         elif self.phase=="descend":
             speed=(low-self.prev_low)/.05; self.prev_low=low
-            if low<table-.012 or pending[0]<-.020 or ctl[0]<self.ref_ctl[0]-.20:
-                self.fail("Descent exceeded compliance/travel budget"); return np.zeros_like(a)
+            if ctl[0]<self.ref_ctl[0]-.20:
+                self.fail("Local lift workspace exhausted"); return a
+            if pending[0]<-.020:
+                self.recover(obs,"Excessive downward tracking lag","descend"); return a
+            if low<table-.012 and self.total-self.clearance_warning_step>=20:
+                self.clearance_warning_step=self.total
+                self.reobserve_table(obs,"Estimated finger penetration during descent")
+                # Do not add downward commands on a suspect estimate.
+                self.recover(obs,"Table clearance inconsistent with geometry","descend"); return a
             gap=float(np.linalg.norm(tips[0]-tips[1]))
             deflection=self.open_gap_reference-gap
             seeking=self.contact_seek_start is not None and not closed[i] and not self.close_sent
@@ -236,17 +330,20 @@ class FirstGrasp(DualTabletopPregrasp):
                 if self.contact_seek_start is None and low<=table+.012:
                     self.contact_seek_start=float(ctl[0])
                     self.result["contact_seek_started_step"]=self.total
+                    self.seek_best_low=low; self.seek_progress_step=self.total
                 if self.contact_seek_start is None:
                     a[i,3]=bounded_position(table+self.contact_clearance-low,pending[0],1.54,.025,3.)
                 else:
                     self.contact_seek_steps+=1
-                    remaining=.012-(self.contact_seek_start-float(ctl[0]))
-                    # Do not keep pushing when lag appears. Allow a sustained
-                    # stall to be evaluated with no additional command.
-                    if remaining>0 and pending[0]>-.012 and not self.contact_count:
-                        a[i,3]=-min(.005,remaining/(1.54*.05))
-                    if self.contact_seek_steps>=120:
-                        self.fail("No probable table contact within bounded descent")
+                    # Actual free travel is not a pressure proxy. Monitor
+                    # progress and cap queued downward error instead.
+                    if low<self.seek_best_low-.001:
+                        self.seek_best_low=low; self.seek_progress_step=self.total
+                    if pending[0]>-.012 and not self.contact_count:
+                        a[i,3]=-min(.005,max(0.,(.012+pending[0])/(1.54*.05)))
+                    if self.total-self.seek_progress_step>=60:
+                        self.reobserve_table(obs,"No new descent progress or contact evidence")
+                        self.recover(obs,"Contact seek stalled","descend")
                         return np.zeros_like(a)
                 self.result.update(contact_seek_steps=self.contact_seek_steps,
                     contact_consecutive_frames=self.contact_count,
@@ -254,16 +351,22 @@ class FirstGrasp(DualTabletopPregrasp):
                         if self.contact_seek_start is not None else 0.))
         elif self.phase=="insert":
             # Deliberate near-table contact is allowed for fingers only.
-            if low<table-.015 or self.contact_pending+pending[0]<-.04 or abs(pending[1])>.04:
-                self.fail("Insertion exceeded compliance budget"); return np.zeros_like(a)
+            if self.contact_pending+pending[0]<-.04 or abs(pending[1])>.04:
+                self.recover(obs,"Insertion tracking resistance","insert"); return np.zeros_like(a)
+            if low<table-.015:
+                self.reobserve_table(obs,"Estimated finger penetration during insertion")
+                if low<self.table_z-.015:
+                    self.recover(obs,"Insertion clearance inconsistent","insert"); return np.zeros_like(a)
             travel=float(obs["grasp_pose_base"][i,0]-self.insert_start)
             self.result["measured_insertion_m"]=travel
             a[i,4]=np.clip(4*(self.insert_goal-ctl[1])/1.21,0.,.05)
+            if abs(pending[1])>.018: a[i,4]=0.
             if travel>=self.close_distance:
                 if not self.close_sent:
                     lower=world_to_base(tips[np.argmin(tips[:,2])],pose)
                     self.result["closure_event"]=dict(step=self.total,measured_insertion_m=travel,
                         lower_tip_edge_penetration_m=float(lower[0]-self.edge_x),
+                        lower_finger_bounds=self.lower_finger_bounds(obs),
                         lowest_mesh_m=float(low),mesh_clearance_table_m=float(low-table),
                         mesh_clearance_fabric_m=float(low-surface))
                 self.close_sent=True; a[i,8]=1.
@@ -271,6 +374,31 @@ class FirstGrasp(DualTabletopPregrasp):
                 if not self.close_sent:
                     self.fail("Insertion ended before closure threshold"); return np.zeros_like(a)
                 self.change("close_hold"); a[i,4]=0
+        elif self.phase=="unload":
+            # Zero velocity holds the queued target, so explicitly cancel
+            # tracking error. Small upward retreat relieves table pressure.
+            if self.recovery_goal is None:
+                # pending is target minus measured displacement relative to
+                # the phase reference; remove the downward queued error.
+                self.recovery_goal=float(ctl[0]-min(0.,pending[0])+.004)
+                self.unload_arm_goal=float(ctl[1]-max(0.,pending[1]))
+            a[i,3]=np.clip(4*(self.recovery_goal-ctl[0])/1.54,0.,.015)
+            a[i,4]=np.clip(4*(self.unload_arm_goal-ctl[1])/1.21,-.025,0.)
+            if self.stable.update(abs(self.recovery_goal-ctl[0])<.002 and abs(self.unload_arm_goal-ctl[1])<.003):
+                self.reobserve_table(obs,self.recovery_reason)
+                if self.recovery_resume=="descend" or not self.close_sent:
+                    # If insertion already started, return to the verified
+                    # retracted position before reestablishing table contact.
+                    self.contact_seek_start=None; self.contact_seek_steps=0
+                    self.contact_count=0; self.seek_best_low=None
+                    self.reference(obs); self.prev_low=low
+                    self.change("retract" if self.recovery_resume=="insert" else "descend")
+                else:
+                    # Do not open a possibly acquired garment. Preserve grip
+                    # and test retention rather than force further insertion.
+                    self.reference(obs); self.probe_goal=float(mid[2]+self.probe)
+                    self.change("probe")
+                a[i,3:5]=0.
         elif self.phase=="close_hold":
             if self.n>=20:
                 self.reference(obs); self.probe_goal=float(mid[2]+self.probe); self.change("probe")
@@ -288,7 +416,19 @@ class FirstGrasp(DualTabletopPregrasp):
             if self.stable.update(self.retained(e)):
                 self.change("success")
             elif self.n>=60:
-                self.fail("No stable visual retention proxy; inspect actual grasp")
+                if not self.retention_retry and e["visible_blue_points"]>=30:
+                    self.retention_retry=True
+                    self.recovery_events.append(dict(step=self.total,phase=self.phase,
+                        action="additional small vertical retention probe",evidence=e))
+                    self.reference(obs); self.probe_goal=float(mid[2]+.02)
+                    self.change("retention_probe")
+                else:
+                    self.result["acquisition_outcome"]="uncertain"
+                    self.fail("Retention unconfirmed after bounded probe; inspect grasp")
+        elif self.phase=="retention_probe":
+            a[i,3]=bounded_position(self.probe_goal-mid[2],pending[0],1.54,.025,4.)
+            if self.stable.update(abs(self.probe_goal-mid[2])<.008 and abs(pending[0])<.012):
+                self.change("verify"); a[i,3]=0.
         if self.phase=="failure": return np.zeros_like(a)
         # Check non-finger components on observed nonfabric depth. The lower
         # finger is intentionally near the table in descend/insert/close.
@@ -312,7 +452,7 @@ class FirstGrasp(DualTabletopPregrasp):
             future=self.physical.transforms(q+fraction*dq)
             for link,name,lo,hi in self.physical.boxes:
                 if np.allclose(current[link],future[link],atol=1e-7): continue
-                if self.phase in ("descend","insert","close_hold") and "gripper_finger" in name: continue
+                if self.phase in ("descend","insert","close_hold","unload") and "gripper_finger" in name: continue
                 t=future[link]
                 xyz=(local-t[:3,3])@t[:3,:3]
                 hit=np.all((xyz>=lo-.006)&(xyz<=hi+.006),axis=1)
@@ -325,7 +465,10 @@ class FirstGrasp(DualTabletopPregrasp):
         d=super().diagnostics(obs)
         d.update(close_sent=self.close_sent,transitions=self.transitions,contact_history=self.contact_history,
                  max_tracking_lag_m=self.max_tracking_lag,visual_history=self.visual_history,
-                 retention_proxy=self.last_visual,retention_confirmed_by="public visual proxy only")
+                 retention_proxy=self.last_visual,retention_confirmed_by="public visual proxy only",
+                 recovery_events=self.recovery_events,recovery_count=self.recovery_count,
+                 retention_retry=self.retention_retry,
+                 current_lower_finger_bounds=self.lower_finger_bounds(obs) if self.targets is not None else None)
         return d
 
 def make_controller(params):
