@@ -28,6 +28,7 @@ class DualTabletopPregrasp:
         self.stable=Stable(10); self.done=[]; self.robot=1
         self.model.reset_monitor(); self.targets=None; self.events=[]
         self.grid=None; self.last_sweep=None
+        self.targets=None; self.surface=[]
 
     def change(self,phase):
         self.phase=phase; self.n=0; self.stable=Stable(10)
@@ -61,6 +62,7 @@ class DualTabletopPregrasp:
 
     def initialize(self,obs):
         self.start=np.asarray(obs["base_pose_world"],float).copy()
+        self.park=self.start.copy()
         self.transforms=self.model.prepare(obs,runtime=True)
         if np.any(obs["gripper_close_command"]):
             self.fail("Expected two open grippers"); return
@@ -79,14 +81,15 @@ class DualTabletopPregrasp:
         direct=sum(np.linalg.norm(self.start[i,:2]-proposed[i][:2]) for i in (0,1))
         reverse=sum(np.linalg.norm(self.start[i,:2]-proposed[1-i][:2]) for i in (0,1))
         if reverse<direct: proposed.reverse()
-        self.targets=[]; self.surface=[]
+        targets=[]; surfaces=[]
         for i,target in enumerate(proposed):
             p=np.concatenate([cloud(obs,j,self.matrix) for j in (0,1)])
             near=p[np.linalg.norm(p[:,:2]-target[:2],axis=1)<.045]
             if len(near)<8:
                 self.fail(f"Robot {i}: insufficient blue fabric near endpoint"); return
             target=target.copy(); target[2]=np.median(near[:,2])
-            self.targets.append(target); self.surface.append(float(target[2]))
+            targets.append(target); surfaces.append(float(target[2]))
+        self.targets=targets; self.surface=surfaces
         self.result.update(hem=h,targets_world_m=[x.tolist() for x in self.targets],
                            surface_m=self.surface,order=[1,0])
         self.grid=Grid(self.start[:,:2].mean(axis=0),half=3.,local_height_aware=True)
@@ -112,7 +115,7 @@ class DualTabletopPregrasp:
 
     def hold_bases(self,obs,a):
         for i,p in enumerate(obs["base_pose_world"]):
-            e=world_to_base(self.start[i,:3],p)
+            e=world_to_base(self.park[i,:3],p)
             a[i,:2]=np.clip(2*e[:2],-.025,.025)
             a[i,2]=np.clip(1.2*wrap_angle(yaw_from_pose(self.start[i])-yaw_from_pose(p)),-.02,.02)
 
@@ -123,7 +126,7 @@ class DualTabletopPregrasp:
         # Short forward prediction for commanded joints, using physical
         # robot boxes plus 1 cm clearance against supported nonfabric points.
         i=self.robot
-        if not np.any(a[i,3:8]): return True
+        if not np.any(a[i,:8]): return True
         if self.n%5==1 or not len(self.grid.obstacle_points): self.refresh(obs)
         p=self.grid.obstacle_points
         if not len(p): return True
@@ -134,11 +137,20 @@ class DualTabletopPregrasp:
         dq[4:8]=a[i,4]*1.21*.10/4
         dq[8:11]=a[i,5:8]*5.5*.10
         current=self.physical.transforms(q)
+        # Base strafe also translates the full robot. Use a conservative
+        # short displacement estimate; don't use hidden physical state.
+        shift=np.r_[a[i,:2]*.10,0.]
+        if np.linalg.norm(shift)>0:
+            self.grid.inflate(.26,obs["base_pose_world"][1-i,:2],.52)
+            end=pose[:2]+(rotation_wxyz(pose[3:])@shift)[:2]
+            if not self.grid.clear(self.grid.cell(pose[:2]),self.grid.cell(end),escape=True):
+                self.last_sweep=dict(component="base_grid",phase=self.phase,step=self.total)
+                return False
         for fraction in (.5,1.):
             future=self.physical.transforms(q+fraction*dq)
             for link,name,lo,hi in self.physical.boxes:
-                if np.allclose(current[link],future[link],atol=1e-7): continue
-                t=future[link]; xyz=(local-t[:3,3])@t[:3,:3]
+                if not np.any(shift) and np.allclose(current[link],future[link],atol=1e-7): continue
+                t=future[link]; xyz=(local-fraction*shift-t[:3,3])@t[:3,:3]
                 hit=np.all((xyz>=lo-.01)&(xyz<=hi+.01),axis=1)
                 if np.any(hit):
                     self.last_sweep=dict(component=name,phase=self.phase,step=self.total,
@@ -205,7 +217,7 @@ class DualTabletopPregrasp:
             a[i,1]=np.clip(2*e[1],-.035,.035)
             # Do not fight the original parked pose after alignment.
             if abs(e[1])<.012:
-                self.start[i,:2]=pose[:2]
+                self.park[i,:2]=pose[:2]
             if self.stable.update(abs(e[1])<.012 and np.linalg.norm(obs["base_twist_world"][i,:3])<.02):
                 self.reference(obs); self.change("extend"); a[i,1]=0.
         elif self.phase=="extend":
