@@ -27,7 +27,7 @@ class DebugViews:
         self.items=[]
         self.root="/World/LocalDebugViews"
         try:
-            for name in ("side","front","oblique"):
+            for name in ("side","front","oblique","robot0_top","robot1_top","shirt_top","shirt_front45"):
                 cam=UsdGeom.Camera.Define(env.stage,self.root+"/"+name)
                 cam.CreateProjectionAttr("perspective")
                 cam.CreateHorizontalApertureAttr(20.955)
@@ -43,7 +43,7 @@ class DebugViews:
             self.close()
             raise
 
-    def capture(self, folder, label, obs, robot):
+    def capture(self, folder, label, obs, robot, hem=None):
         from pxr import Gf
         from Policy.sensors import look_at
         import omni.replicator.core as rep
@@ -59,18 +59,35 @@ class DebugViews:
         target=grasp-.10*up-.10*forward
         offsets=(1.15*left+.12*up,1.25*forward+.15*up, .80*forward+.95*left+.85*up)
         t=float(self.env.world.current_time)
-        for item,offset in zip(self.items,offsets):
-            matrix=look_at(target+offset,target,up)
+        placements={}
+        for item,offset in zip(self.items[:3],offsets):
+            placements[item["name"]]=(target+offset,target,up)
+        for i in (0,1):
+            base=np.asarray(obs["base_pose_world"][i,:3],float)
+            center=base.copy(); center[2]=.6
+            placements[f"robot{i}_top"]=(center+np.array([0.,0.,3.]),center,np.array([0.,1.,0.]))
+        if hem is not None:
+            center=np.asarray(hem["center_world_m"],float)
+            inward=np.r_[hem["inward_normal_world_xy"],0.]
+            inward/=np.linalg.norm(inward)
+            placements["shirt_top"]=(center+2.1*up,center,inward)
+            placements["shirt_front45"]=(center-1.5*inward+1.5*up,center,up)
+        active=[item for item in self.items if item["name"] in placements]
+        for item in active:
+            eye,aim,camera_up=placements[item["name"]]
+            matrix=look_at(eye,aim,camera_up)
             item["op"].Set(Gf.Matrix4d(matrix.T.tolist()))
         self.env.world.render()
         rep.orchestrator.step(rt_subframes=4,delta_time=0.,pause_timeline=False,wait_for_render=True)
         if abs(float(self.env.world.current_time)-t)>1e-9:
             raise RuntimeError("Debug rendering advanced simulation time")
-        for item in self.items:
+        for item in active:
             rgb=np.asarray(item["rgb"].get_data())
             if rgb.shape not in ((self.size,self.size,3),(self.size,self.size,4)):
                 raise RuntimeError(f"Unexpected debug RGB shape {rgb.shape}")
-            png(folder/f"{label}_r{robot}_{item['name']}.png",rgb)
+            name=item["name"]
+            prefix=f"{label}_r{robot}" if name in ("side","front","oblique") else label
+            png(folder/f"{prefix}_{name}.png",rgb)
 
     def close(self):
         for item in self.items:
