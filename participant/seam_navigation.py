@@ -1,0 +1,216 @@
+"""Navigation-only suspended seam approach, public observations only.
+Stops with open helper gripper; never releases the holder.
+"""
+import numpy as np
+from suspended_grasp import SuspendedGrasp
+from occupancy_nav import Grid
+from geometry import rotation_wxyz,yaw_from_pose,wrap_angle,world_to_base
+from perception import blue_mask,gold_mask
+from controller import Stable,bounded_position
+
+class SeamNavigation(SuspendedGrasp):
+    def __init__(self,params):
+        self.clearance=float(params.get("navigation_clearance_m",.26))
+        self.hfov=float(params.get("horizontal_fov_deg",70))
+        self.scan_steps=int(params.get("scan_steps",300))
+        self.max_replans=5
+        super().__init__(params)
+
+    def reset(self):
+        super().reset()
+        self.total=0
+        self.replans=0
+        self.path=[]
+        self.index=0
+        self.candidates=[]
+        self.best_distance=None
+        self.last_progress=0
+        self.scan_angle=0.
+        self.last_yaw=None
+        self.selected=None
+        self.min_clearance=None
+
+    def initialize(self,obs):
+        super().initialize(obs)
+        if self.phase=="failure": return
+        self.grid=Grid(np.mean(obs["base_pose_world"][:,:2],axis=0))
+        self.change("scan")
+        self.last_yaw=yaw_from_pose(self.start)
+        self.holder_base=obs["base_pose_world"][self.holder,:2].copy()
+
+    def generate(self,obs):
+        p=self.points(obs,blue_mask); g=self.points(obs,gold_mask)
+        anchor=self.mid(obs,self.holder)
+        def crop(q):
+            return q[(np.linalg.norm(q[:,:2]-anchor[:2],axis=1)<.65)&(q[:,2]>anchor[2]-.70)&(q[:,2]<anchor[2]+.10)]
+        p=crop(p); g=crop(g)
+        if len(p)<80 or len(g)<12: return []
+        center=np.median(g[:,:2],axis=0)
+        _,_,vt=np.linalg.svd(g[:,:2]-center,full_matrices=False)
+        candidates=[]
+        for side in (-1,1):
+            axis=side*vt[0]
+            q=(g[:,:2]-center)@axis
+            end=np.median(g[q>=np.quantile(q,.85)],axis=0)
+            band=p[(abs(p[:,2]-end[2]-self.height)<.04)&(np.linalg.norm(p[:,:2]-end[:2],axis=1)<.15)]
+            if len(band)<8: continue
+            proj=(band[:,:2]-center)@axis
+            target=np.median(band[proj>=np.quantile(proj,.8)],axis=0)
+            if np.linalg.norm(target-anchor)<.09: continue
+            for angle in (0,-20,20,-40,40,-60,60):
+                rad=np.deg2rad(angle); c,s=np.cos(rad),np.sin(rad)
+                out=np.array([[c,-s],[s,c]])@axis
+                goal=target[:2]+.79*out
+                stage=goal+.30*out
+                candidates.append(dict(side=side,angle_deg=angle,target_world_m=target.tolist(),
+                     approach_out=out.tolist(),goal_world_xy=goal.tolist(),stage_world_xy=stage.tolist(),
+                     yaw=float(np.arctan2(-out[1],-out[0]))))
+        return candidates
+
+    def update_map(self,obs):
+        self.grid.observe(obs,self.matrix,self.hfov)
+        self.grid.inflate(self.clearance,obs["base_pose_world"][self.holder,:2],max(.48,2*self.clearance))
+
+    def plan(self,obs):
+        self.update_map(obs)
+        self.candidates=self.generate(obs)
+        start=obs["base_pose_world"][self.robot,:2]
+        goals=[]
+        for c in self.candidates:
+            a=self.grid.cell(c["stage_world_xy"]); b=self.grid.cell(c["goal_world_xy"])
+            c["status"]="blocked final approach"
+            if self.grid.clear(a,b):
+                goals.append(a); c["status"]="unreachable"
+        paths=self.grid.search(start,goals)
+        best=None
+        for c in self.candidates:
+            key=self.grid.cell(c["stage_world_xy"])
+            if c["status"]!="unreachable" or key not in paths: continue
+            cost,path=paths[key]
+            c["status"]="reachable"; c["weighted_path_cost_m"]=float(cost)
+            score=cost+.003*abs(c["angle_deg"])
+            if best is None or score<best[0]: best=(score,c,path)
+        if best is None: return False
+        _,self.selected,path=best
+        self.target=np.array(self.selected["target_world_m"])
+        self.out=np.array(self.selected["approach_out"])
+        self.goal=np.array(self.selected["goal_world_xy"])
+        self.stage_goal=np.array(self.selected["stage_world_xy"])
+        self.yaw=self.selected["yaw"]
+        # Use short, collision-checked waypoint segments; do not skip corners.
+        self.path=[]; k=0
+        while k<len(path)-1:
+            j=min(k+5,len(path)-1)
+            while j>k+1 and not self.grid.clear(self.grid.cell(path[k]),self.grid.cell(path[j])): j-=1
+            self.path.append(path[j]); k=j
+        self.path.append(self.stage_goal)
+        self.index=0
+        self.best_distance=None; self.last_progress=self.total
+        self.change("navigate")
+        return True
+
+    def valid_arrival(self,obs):
+        pose=obs["base_pose_world"][self.robot]
+        return (np.linalg.norm(pose[:2]-self.goal)<.04
+                and abs(wrap_angle(self.yaw-yaw_from_pose(pose)))<.05
+                and np.linalg.norm(obs["base_twist_world"][self.robot,:3])<.025
+                and self.closed(obs,self.holder) and not self.closed(obs,self.robot)
+                and np.linalg.norm(self.mid(obs,self.holder)-self.holder_mid)<.05
+                and abs(self.mid(obs,self.robot)[2]-self.target[2])<.025)
+
+    def status(self,obs):
+        if self.phase=="init": self.initialize(obs)
+        if self.phase=="success" and not self.valid_arrival(obs):
+            self.fail("Arrival geometry lost during settle")
+        return self.phase if self.phase in ("success","failure") else "running"
+
+    def replan(self):
+        self.replans+=1
+        if self.replans>self.max_replans: self.fail("Replanning budget exhausted")
+        else: self.change("plan")
+
+    def __call__(self,obs):
+        a=np.zeros((2,9),np.float32)
+        if self.status(obs)!="running": return a
+        i=self.robot; pose=obs["base_pose_world"][i]
+        a[self.holder,8]=1.
+        self.total+=1; self.n+=1
+        sep=float(np.linalg.norm(pose[:2]-obs["base_pose_world"][self.holder,:2]))
+        self.closest=min(self.closest,sep)
+        if (not self.closed(obs,self.holder) or self.closed(obs,i)
+            or np.linalg.norm(self.mid(obs,self.holder)-self.holder_mid)>.05
+            or np.linalg.norm(obs["base_pose_world"][self.holder,:2]-self.holder_base)>.035
+            or abs(pose[2]-self.start[2])>.025 or rotation_wxyz(pose[3:])[2,2]<.995
+            or sep<.405):
+            self.fail("Holder, gripper, base tilt or proximity guard"); return a
+        if self.phase=="scan":
+            yaw=yaw_from_pose(pose)
+            self.scan_angle+=abs(wrap_angle(yaw-self.last_yaw)); self.last_yaw=yaw
+            if self.n%10==1: self.update_map(obs)
+            if self.scan_angle>=2*np.pi-.15 or self.n>=self.scan_steps:
+                self.change("plan")
+            else: a[i,2]=.16
+        elif self.phase=="plan":
+            if not self.plan(obs): self.fail("No reachable visible seam candidate")
+        elif self.phase=="navigate":
+            if self.n%20==1:
+                self.update_map(obs)
+                if not self.grid.clear(self.grid.cell(pose[:2]),self.grid.cell(self.path[self.index])):
+                    self.replan(); return a
+            goal=self.path[self.index]
+            delta=goal-pose[:2]; distance=float(np.linalg.norm(delta))
+            if self.best_distance is None or distance<self.best_distance-.01:
+                self.best_distance=distance; self.last_progress=self.total
+            if self.total-self.last_progress>100:
+                self.replan(); return a
+            if distance<.035:
+                self.index+=1; self.best_distance=None; self.last_progress=self.total
+                if self.index>=len(self.path):
+                    self.change("orient"); return a
+            else:
+                e=world_to_base(np.r_[goal,pose[2]],pose)[:2]
+                a[i,:2]=np.clip(2.5*e,-.12,.12)
+        elif self.phase=="orient":
+            ctl=obs["controller_target"][i]
+            err=wrap_angle(self.yaw-yaw_from_pose(pose))
+            a[i,2]=np.clip(1.3*err,-.12,.12)
+            a[i,5:8]=np.clip(-.8*ctl[2:5],-.10,.10)
+            if self.stable.update(abs(err)<.035 and np.max(abs(ctl[2:5]))<.025):
+                self.reference(obs); self.change("raise")
+            elif self.n>400: self.fail("Orientation timeout")
+        elif self.phase=="raise":
+            local=np.mean(obs["fingertip_position_base"][i],axis=0)
+            ctl=obs["controller_target"][i]
+            err=self.target[2]-self.mid(obs,i)[2]
+            pending=ctl[0]-self.ref_ctl[0]-(local[2]-self.ref_local[2])
+            a[i,3]=bounded_position(err,pending,1.54,.12,4.)
+            if self.stable.update(abs(err)<.018 and abs(pending)<.018):
+                self.change("final_approach")
+            elif self.n>400: self.fail("Lift timeout")
+        elif self.phase=="final_approach":
+            if self.n%10==1:
+                self.update_map(obs)
+                if not self.grid.clear(self.grid.cell(pose[:2]),self.grid.cell(self.goal)):
+                    self.replan(); return a
+            arrived=self.drive(obs,a,self.goal,self.yaw,.05)
+            if self.stable.update(arrived and self.valid_arrival(obs)):
+                self.change("success"); a[:,:8]=0
+            elif self.n>400: self.fail("Final approach timeout")
+        return a
+
+    def diagnostics(self,obs):
+        d=super().diagnostics(obs)
+        d.update(replans=self.replans,scan_deg=float(np.degrees(self.scan_angle)),
+                 selected_candidate=self.selected,candidates=self.candidates,
+                 path_world_xy=[p.tolist() for p in self.path],waypoint_index=self.index)
+        if hasattr(self,"grid"):
+            d.update(map_hits=int(self.grid.hits.sum()),map_seen=int(self.grid.seen.sum()),
+                     map_blocked=int(self.grid.blocked.sum()))
+        if self.selected is not None:
+            pose=obs["base_pose_world"][self.robot]
+            d.update(goal_error_m=float(np.linalg.norm(pose[:2]-self.goal)),
+                     yaw_error_deg=float(np.degrees(wrap_angle(self.yaw-yaw_from_pose(pose)))))
+        return d
+
+def make_controller(params):
+    return SeamNavigation(params)
