@@ -64,6 +64,12 @@ class RobotMaskModel:
                 bool(e["reverse"])))
         self.boxes = [(b["link"],b["component"],np.asarray(b["lo"],float)-self.padding,
                        np.asarray(b["hi"],float)+self.padding) for b in data["boxes"]]
+        self.meshes = []
+        for m in data.get("meshes", []):
+            v=np.asarray(m["vertices_m"],float)
+            if v.ndim!=2 or v.shape[1]!=3 or not len(v) or not np.isfinite(v).all():
+                raise ValueError("Invalid authored robot mesh vertices")
+            self.meshes.append((m["link"],m["component"],v,bool(m["visible"]),bool(m["collision"])))
         self.anchors = dict(data["anchors"])
         if set(self.anchors)!=set(ANCHORS) or not self.boxes:
             raise ValueError("Missing public anchors or moving component boxes")
@@ -146,6 +152,18 @@ class RobotMaskModel:
                 if max(v["grasp_error_m"],*v["fingertip_errors_m"])>.025 or v["grasp_orientation_error_deg"]>5.:
                     raise RobotMaskValidationError(f"Robot {i} static FK inconsistent with public pose: {v}")
         return transforms
+
+    def mesh_vertices(self, transforms, components=None, representation="visible"):
+        """Yield exact authored vertices transformed into base coordinates.
+        Collision meshes are authored inputs, not necessarily cooked colliders.
+        """
+        if representation not in ("visible","collision"):
+            raise ValueError("Unknown mesh representation")
+        for link,name,v,visible,collision in self.meshes:
+            if components is not None and name not in components: continue
+            if not (visible if representation=="visible" else collision): continue
+            t=transforms[link]
+            yield name,v@t[:3,:3].T+t[:3,3]
 
     def component_masks(self, local, transforms):
         """Yield per-component membership, in each moving link's own frame."""
