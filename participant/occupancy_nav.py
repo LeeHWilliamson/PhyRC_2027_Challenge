@@ -39,7 +39,9 @@ class Grid:
             p=(p@matrix[:3,:3].T+matrix[:3,3])@r.T+pose[:3]
             # Exclude observations of own robot and garment (the grasp target).
             fabric=(blue_mask(rgb)|gold_mask(rgb))[v,u]
-            valid_body=np.linalg.norm(p[:,:2]-pose[:2],axis=1)>.30
+            valid_body=np.ones(len(p),dtype=bool)
+            for base in obs['base_pose_world']:
+                valid_body &= np.linalg.norm(p[:,:2]-base[:2],axis=1)>.30
             obstacle=(p[:,2]>.045)&(p[:,2]<1.65)&valid_body&~fabric
             cells=np.rint((p[:,:2]-self.origin)/self.res).astype(int)
             inside=np.all((cells>=0)&(cells<self.n),axis=1)
