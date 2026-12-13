@@ -32,6 +32,10 @@ class SeamNavigation(SuspendedGrasp):
         self.observed_candidates=[]
         self.replan_history=[]
         self.plan_history=[]
+        self.arrival_mode=None
+        self.arrival_base=None
+        self.arrival_blocked=False
+        self.arrival_checks=None
 
     def initialize(self,obs):
         super().initialize(obs)
@@ -137,14 +141,45 @@ class SeamNavigation(SuspendedGrasp):
         self.change("navigate")
         return True
 
-    def valid_arrival(self,obs):
+    def reachability(self,obs):
+        i=self.robot
+        pose=obs["base_pose_world"][i]
+        local=np.mean(obs["fingertip_position_base"][i],axis=0)
+        error=world_to_base(self.target,pose)-local
+        # Same longitudinal pregrasp and penetration used by SuspendedGrasp.
+        # Reserve margin below the observed ~0.489 m usable extension.
+        ext=float(obs["controller_target"][i,1])
+        pre=ext+float(error[0])-.09
+        end=ext+float(error[0])+self.penetration
+        # Check live blue fabric in the prepositioned grasp corridor, shifted
+        # forward to the hypothetical 90 mm standoff, without moving the arm.
+        forward=rotation_wxyz(pose[3:])[:,0]
+        hypothetical=self.mid(obs,i)+forward*(float(error[0])-.09)
+        delta=self.points(obs,blue_mask)-hypothetical
+        along=delta@forward
+        cross=np.linalg.norm(delta-along[:,None]*forward,axis=1)
+        corridor=int(np.count_nonzero((along>.04)&(along<.15)&(cross<.035)))
+        return dict(target_error_base_m=error.tolist(),
+                    projected_pregrasp_extension_m=pre,
+                    projected_pinch_extension_m=end,
+                    corridor_points=corridor,
+                    reachable=bool(.04<=error[0] and abs(error[1])<.025
+                        and abs(error[2])<.025 and .005<=pre<=end<=.46
+                        and corridor>=8))
+
+    def arrival_geometry(self,obs):
         pose=obs["base_pose_world"][self.robot]
-        return (np.linalg.norm(pose[:2]-self.goal)<.04
-                and abs(wrap_angle(self.yaw-yaw_from_pose(pose)))<.05
-                and np.linalg.norm(obs["base_twist_world"][self.robot,:3])<.025
+        return (abs(wrap_angle(self.yaw-yaw_from_pose(pose)))<.05
                 and self.closed(obs,self.holder) and not self.closed(obs,self.robot)
                 and np.linalg.norm(self.mid(obs,self.holder)-self.holder_mid)<.05
                 and abs(self.mid(obs,self.robot)[2]-self.target[2])<.025)
+
+    def valid_arrival(self,obs):
+        pose=obs["base_pose_world"][self.robot]
+        position_ok=(np.linalg.norm(pose[:2]-self.goal)<.04 if self.arrival_mode!="reachable_stop"
+                     else np.linalg.norm(pose[:2]-self.arrival_base)<.015 and self.reachability(obs)["reachable"])
+        return (position_ok and self.arrival_geometry(obs)
+                and np.linalg.norm(obs["base_twist_world"][self.robot,:3])<.025)
 
     def status(self,obs):
         if self.phase=="init": self.initialize(obs)
@@ -282,14 +317,44 @@ class SeamNavigation(SuspendedGrasp):
                 self.change("final_approach")
             elif self.n>400: self.fail("Lift timeout")
         elif self.phase=="final_approach":
-            if self.n%10==1:
+            # Arrival takes priority over routing. Brake first, then require
+            # consecutive stable observations; never drive into blocked cells.
+            distance=float(np.linalg.norm(pose[:2]-self.goal))
+            if self.n%10==1 or distance<.04:
                 self.update_map(obs)
-                if not self.grid.clear(self.grid.cell(pose[:2]),self.grid.cell(self.goal)):
-                    self.replan(obs,"final approach segment blocked",self.goal); return a
-            arrived=self.drive(obs,a,self.goal,self.yaw,.05)
-            if self.stable.update(arrived and self.valid_arrival(obs) and np.linalg.norm(obs["base_twist_world"][self.holder,:3])<.025):
+                self.arrival_blocked=not self.grid.clear(self.grid.cell(pose[:2]),self.grid.cell(self.goal))
+            cell=self.grid.cell(pose[:2])
+            safe_stop=(self.grid.inside(cell) and not self.grid.hits[cell]
+                       and not self.grid.holder_exclusion[cell])
+            if safe_stop and distance<.04 and self.arrival_geometry(obs):
+                self.arrival_mode="nominal"
+                self.arrival_base=pose[:2].copy()
+                self.change("verify_arrival")
+                return a
+            if self.arrival_blocked:
+                self.arrival_checks=self.reachability(obs)
+                if safe_stop and distance<=.12 and self.arrival_geometry(obs) and self.arrival_checks["reachable"]:
+                    self.arrival_mode="reachable_stop"
+                    self.arrival_base=pose[:2].copy()
+                    self.change("verify_arrival")
+                    return a
+                self.replan(obs,"final approach segment blocked",self.goal); return a
+            self.drive(obs,a,self.goal,self.yaw,.05)
+            if self.n>400: self.fail("Final approach timeout")
+        elif self.phase=="verify_arrival":
+            # No helper base, lift, wrist, or arm movement in this phase.
+            # Keep the holder actively stabilized while the helper settles.
+            if self.n%10==1: self.update_map(obs)
+            cell=self.grid.cell(pose[:2])
+            safe_stop=(self.grid.inside(cell) and not self.grid.hits[cell]
+                       and not self.grid.holder_exclusion[cell])
+            self.arrival_checks=self.reachability(obs)
+            if self.stable.update(safe_stop and self.valid_arrival(obs)
+                                  and np.linalg.norm(obs["base_twist_world"][self.holder,:3])<.025):
                 self.change("success"); a[:,:8]=0
-            elif self.n>400: self.fail("Final approach timeout")
+            elif self.n>60:
+                self.arrival_mode=None
+                self.replan(obs,"arrival could not stabilize",self.goal); return a
         return a
 
     def diagnostics(self,obs):
@@ -307,6 +372,8 @@ class SeamNavigation(SuspendedGrasp):
                      max_holder_gripper_drift_m=self.max_holder_gripper_drift)
         if self.selected is not None:
             pose=obs["base_pose_world"][self.robot]
+            d.update(arrival_mode=self.arrival_mode,arrival_segment_blocked=self.arrival_blocked,
+                     arrival_reachability=self.arrival_checks)
             d.update(goal_error_m=float(np.linalg.norm(pose[:2]-self.goal)),
                      yaw_error_deg=float(np.degrees(wrap_angle(self.yaw-yaw_from_pose(pose)))))
         return d
