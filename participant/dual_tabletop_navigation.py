@@ -18,6 +18,8 @@ class DualTabletopNavigation:
         self.standoff=float(params.get("side_standoff_m",.83))
         self.inset=float(params.get("grasp_inset_m",.045))
         self.hem_offset=float(params.get("grasp_above_hem_m",.045))
+        self.hit_ttl=int(params.get("occupancy_hit_ttl_steps",20))
+        if self.hit_ttl<0: raise ValueError("Negative occupancy lifetime")
         self.reset()
 
     def reset(self):
@@ -44,11 +46,23 @@ class DualTabletopNavigation:
         if np.any(self.ctl[:,1]>.025):
             self.fail("Expected retracted arms at start"); return
         self.grid=Grid(np.mean(self.initial[:,:2],axis=0),half=7.)
+        self.hit_last_seen=np.full(self.grid.hits.shape,-1000000,dtype=np.int32)
+        self.fresh_hit_count=0
         self.last_yaw=yaw_from_pose(self.initial[0])
         self.change("scan")
 
-    def observe(self,obs):
+    def observe_grid(self,obs,reset=False):
+        # Grid.observe accumulates hits by default. Capture only this frame,
+        # then reconstruct a bounded-lifetime map; coverage remains cumulative.
+        if reset: self.hit_last_seen.fill(-1000000)
+        self.grid.hits.fill(False)
         self.grid.observe(obs,self.matrix,self.hfov)
+        self.fresh_hit_count=int(self.grid.hits.sum())
+        self.hit_last_seen[self.grid.hits]=self.total
+        self.grid.hits[:]=(self.total-self.hit_last_seen)<=self.hit_ttl
+
+    def observe(self,obs,reset=False):
+        self.observe_grid(obs,reset=reset)
         for i in (0,1):
             try:
                 h=estimate_hem(obs,i,self.matrix,self.hfov)
@@ -142,7 +156,7 @@ class DualTabletopNavigation:
         self.change("navigate")
 
     def refresh(self,obs):
-        self.grid.observe(obs,self.matrix,self.hfov)
+        self.observe_grid(obs)
         self.grid.inflate(self.clearance,obs["base_pose_world"][1-self.robot,:2],
                           max(.48,2*self.clearance))
 
@@ -217,12 +231,13 @@ class DualTabletopNavigation:
             else: a[i,2]=.18
             if self.n>1000: self.fail("Scan timeout")
         elif self.phase=="allocate":
-            self.observe(obs)
+            # Start planning with current observations, not scan artifacts.
+            self.observe(obs,reset=True)
             if not self.allocate(obs): self.fail("No feasible two-robot assignment and execution order")
         elif self.phase in ("navigate","orient","approach","verify"):
             i=self.robot; other=1-i; self.hold(obs,a,other)
             candidate=self.assignment[i]
-            if self.n%20==1: self.refresh(obs)
+            if self.n%10==1: self.refresh(obs)
             if self.phase=="navigate":
                 goal=self.path[self.index]
                 distance=float(np.linalg.norm(p[i,:2]-goal))
@@ -280,7 +295,8 @@ class DualTabletopNavigation:
             d["errors_by_robot"]=[dict(position_m=e[0],yaw_deg=float(np.degrees(e[1])),speed_m_s=e[2])
                                   for e in (self.errors(obs,0),self.errors(obs,1))]
         if hasattr(self,"grid"):
-            d.update(map_hits=int(self.grid.hits.sum()),map_seen=int(self.grid.seen.sum()))
+            d.update(map_hits=int(self.grid.hits.sum()),map_seen=int(self.grid.seen.sum()),
+                     fresh_hit_count=self.fresh_hit_count,occupancy_hit_ttl_steps=self.hit_ttl)
         return d
 
     def save_debug_map(self,obs,path):
