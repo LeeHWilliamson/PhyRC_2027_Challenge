@@ -110,6 +110,8 @@ def trial(env, module, params, args, folder, index):
             debug_folder.mkdir()
             views = DebugViews(env, args.debug_size)
         def capture_debug(label):
+            if args.debug_views and hasattr(controller, "save_debug_map"):
+                controller.save_debug_map(obs, debug_folder / f"{label}_occupancy.ppm")
             if views is None:
                 return
             selected = args.debug_robot
