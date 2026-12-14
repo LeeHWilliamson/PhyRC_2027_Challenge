@@ -121,6 +121,7 @@ class BilateralLift:
         return (np.all(obs["gripper_close_command"]) and self.retained(e) and self.clear_cloth(e)
                 and np.max(abs(m[:,2]-self.goals[:,2]))<.015
                 and np.max(np.linalg.norm(m[:,:2]-self.goals[:,:2],axis=1))<.025
+                and abs(np.linalg.norm(m[1,:2]-m[0,:2])-np.linalg.norm(self.goals[1,:2]-self.goals[0,:2]))<.008
                 and abs(m[1,2]-m[0,2])<.02
                 and np.max(abs(self.pending(obs,local)))<.015
                 and np.max(np.linalg.norm(obs["base_twist_world"][:,:3],axis=1))<.025)
