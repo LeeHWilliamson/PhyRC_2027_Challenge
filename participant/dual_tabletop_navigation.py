@@ -10,6 +10,7 @@ from hem_perception import estimate_hem
 from geometry import rotation_wxyz, yaw_from_pose, wrap_angle
 from controller import Stable, bounded_position
 from navigation_telemetry import NavigationTelemetry
+from approach_mapping import ClearingObstacleMemory
 from robot_mask_model import RobotMaskModel, RobotMaskValidationError
 
 class NavigationGrid(Grid):
@@ -44,6 +45,7 @@ class DualTabletopNavigation:
         self.standoff=float(params.get("side_standoff_m",.83))
         self.inset=float(params.get("grasp_inset_m",.045))
         self.hem_offset=float(params.get("grasp_above_hem_m",.045))
+        self.persistence_enabled=bool(params.get("navigation_persistence_enabled",False))
         self.hit_ttl=int(params.get("occupancy_hit_ttl_steps",20))
         if self.hit_ttl<0: raise ValueError("Negative occupancy lifetime")
         model_path=params.get("robot_mask_model_path")
@@ -64,6 +66,9 @@ class DualTabletopNavigation:
         self.scan_robot=0; self.scan_angle=0.; self.last_yaw=None
         self.last_collision_frames={}
         self.telemetry=NavigationTelemetry()
+        self.memory=ClearingObstacleMemory()
+        self.memory.ttl=self.hit_ttl
+        self.persistent_cells=set()
         self.robot_geometry.reset_monitor()
         self.mask_transforms=None
         self.mask_hold_steps=0
@@ -154,6 +159,22 @@ class DualTabletopNavigation:
         self.fresh_hit_count=int(self.grid.hits.sum())
         self.hit_last_seen[self.grid.hits]=self.total
         self.grid.hits[:]=(self.total-self.hit_last_seen)<=self.hit_ttl
+        # Preserve confirmed scan evidence across allocation reset, but do not
+        # resurrect unconfirmed pre-reset rows. Fresh points stay separate for
+        # telemetry and lift sweep checks.
+        self.persistent_cells=set()
+        if self.persistence_enabled:
+            if reset:
+                self.memory.rows={k:r for k,r in self.memory.rows.items() if r["persistent"]}
+            self.memory.update(self.grid.obstacle_points,self.grid.obstacle_sources,
+                np.asarray(obs["base_pose_world"]),self.total,np.asarray(obs["rgb"]))
+            self.memory.contradict(obs,self.matrix,self.hfov,self.total,self.grid.obstacle_points)
+            for row in self.memory.rows.values():
+                if not row["persistent"]: continue
+                cell=self.grid.cell(row["point"][:2])
+                if self.grid.inside(cell):
+                    self.persistent_cells.add(cell)
+                    self.grid.hits[cell]=True
         self.observation_step=self.total
         # Keep the latest supporting pixels for each cell and camera
         # independently, until that observation's own TTL expires.
@@ -320,6 +341,15 @@ class DualTabletopNavigation:
                     observation_step=step,age_steps=self.total-step,pixel_uv=[u,v],
                     rgb=frame[observer,v,u,:3].tolist(),world_xyz_m=point,
                     point_in_robot_base_frames_m=local))
+        persistent_attributed=[]
+        if self.persistence_enabled:
+            for row in self.memory.rows.values():
+                if not row["persistent"] or g.cell(row["point"][:2]) not in contributing: continue
+                k,u,v=map(int,row["source"])
+                persistent_attributed.append(dict(camera_index=k,observing_robot=k-3,
+                    observation_step=int(row["last"]),age_steps=int(self.total-row["last"]),
+                    pixel_uv=[u,v],rgb=row["rgb"],world_xyz_m=row["point"].tolist(),
+                    persistent=True))
         self.last_collision_frames={}
         for row in attributed:
             step=row["observation_step"]; i=row["observing_robot"]
@@ -334,6 +364,8 @@ class DualTabletopNavigation:
               blocked_cells=[list(map(int,c)) for c in blocked],
               raw_contributors=[dict(world_xy=g.world(c).tolist(),
                     age_steps=int(self.total-self.hit_last_seen[c])) for c in sorted(contributing)],
+              persistent_obstacle_source_count=len(persistent_attributed),
+              persistent_obstacle_source_samples=persistent_attributed[:300],
               obstacle_source_counts_by_camera=camera_counts,
               obstacle_source_count=len(attributed),
               obstacle_source_samples=attributed[:300],
@@ -536,6 +568,10 @@ class DualTabletopNavigation:
                allocation_options=self.options,replans=self.replans,history=self.history,
                active_robot=getattr(self,"robot",None),waypoint_index=self.index)
         d["navigation_telemetry"]=self.telemetry.summary()
+        d["obstacle_persistence"]=dict(enabled=self.persistence_enabled,
+            retained_cells=len(self.persistent_cells),retained_voxels=sum(r["persistent"] for r in self.memory.rows.values()),
+            promoted=self.memory.promoted,cleared=self.memory.cleared,expired=self.memory.expired,
+            clear_events=self.memory.clear_events)
         d["robot_mask"]=dict(mode="articulated_link_boxes",asset_sha256=self.robot_geometry.source,
             model_sha256=self.robot_geometry.model_sha256,padding_m=self.robot_geometry.padding,
             moving_box_count=len(self.robot_geometry.boxes),public_pose_validation=self.robot_geometry.last_validation,
