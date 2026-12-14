@@ -127,11 +127,16 @@ def trial(env, module, params, args, folder, index):
         if args.contact_diagnostics:
             diagnostic_folder.mkdir()
             from overlay_contact_geometry import capture_contact
+        observation_folder = folder / "observations"
+        snapshot_every = getattr(args, "snapshot_every", 0)
+        if snapshot_every: observation_folder.mkdir()
         initial_t = float(obs["simulation_time_s"])
         trace = (folder / "trace.jsonl").open("w", buffering=1)
         steps = 0
         try:
             while True:
+                if snapshot_every and steps % snapshot_every == 0:
+                    np.savez_compressed(observation_folder / f"{steps:06d}.npz", **obs)
                 status = controller.status(obs)
                 if status not in ("running", "success", "failure"):
                     raise ValueError(f"Unknown controller status {status!r}")
@@ -226,6 +231,8 @@ def main():
     p.add_argument("--params", default="{}")
     p.add_argument("--grid", default="{}")
     p.add_argument("--log-every", type=int, default=10)
+    p.add_argument("--snapshot-every", type=int, default=0,
+                   help="Save public observation NPZ every N steps; 0 disables")
     p.add_argument("--save-success", action="store_true")
     p.add_argument("--save-failure", action="store_true", help="Save terminal non-success state for local inspection, without settling")
     p.add_argument("--settle-steps", type=int, default=20)
@@ -234,7 +241,7 @@ def main():
     p.add_argument("--debug-robot", type=int, choices=(0,1), default=None, help="Override automatic camera tracking robot selection")
     p.add_argument("--debug-size", type=int, choices=(256,512,768), default=512)
     args = p.parse_args()
-    if min(args.steps, args.repeats, args.log_every) < 1 or args.settle_steps < 0:
+    if min(args.steps, args.repeats, args.log_every) < 1 or args.settle_steps < 0 or args.snapshot_every < 0:
         p.error("Positive steps, repeats and log-every required; settle-steps >= 0")
     if args.slot is not None:
         args.slot = args.slot.resolve()
