@@ -43,6 +43,7 @@ class OpeningRoll(FormationTurn):
         super().reset()
         self.memory=ClearingObstacleMemory()
         self.milestones=[]; self.reference=0.; self.index=1
+        self.yaw0=None
         self.roll_window=[]; self.convergence={}
     def refresh(self,obs):
         super().refresh(obs)
@@ -155,7 +156,7 @@ class OpeningRoll(FormationTurn):
         rim,_=inspect_opening(obs,self.matrix,self.hfov,self.rim_model)
         m,_,c=self.measure(obs)
         self.milestones.append(dict(angle_deg=angle,step=self.total,
-            measured_roll_change_deg=np.degrees(wrap_angle(np.asarray(obs["joint_position"])[:,10]-self.q0[:,10])).tolist(),
+            measured_roll_change_deg=np.degrees(np.asarray(obs["joint_position"])[:,10]-self.q0[:,10]).tolist(),
             tip_drift_m=np.linalg.norm(m-self.m0,axis=1).tolist(),near_blue_points=c,rim=rim,**self.base_diagnostics(obs)))
     def guard_roll(self,obs,settled=False):
         m,_,c=self.measure(obs); ctl=np.asarray(obs["controller_target"],float)
@@ -189,13 +190,13 @@ class OpeningRoll(FormationTurn):
         q=np.asarray(obs["joint_position"],float)[:,10]
         ctl=np.asarray(obs["controller_target"],float)[:,4]
         target=np.deg2rad(self.targets[self.index-1])
-        actual=self.signs*wrap_angle(q-self.q0[:,10])
+        actual=self.signs*(q-self.q0[:,10])
         if max(abs(actual-self.reference))<np.deg2rad(3):
             self.reference=min(target,self.reference+np.deg2rad(.4))
         desired=self.q0[:,10]+self.signs*self.reference
         a[:,:3]=self.base_hold(obs)
         for i in (0,1):
-            a[i,7]=bounded_position(wrap_angle(desired[i]-q[i]),wrap_angle(ctl[i]-q[i]),5.5,.07,4.)
+            a[i,7]=bounded_position(desired[i]-q[i],ctl[i]-q[i],5.5,.07,4.)
         if not self.sweep(obs,[q, q+a[:,7]*5.5*.075,q+a[:,7]*5.5*.15],base_action=a):
             self.refresh(obs)
             if not self.sweep(obs,[q,q+a[:,7]*5.5*.075,q+a[:,7]*5.5*.15],base_action=a):
@@ -235,7 +236,7 @@ class OpeningRoll(FormationTurn):
             m,_,c=self.measure(obs)
             out.update(near_blue_points=c,tip_drift_m=np.linalg.norm(m-self.m0,axis=1).tolist(),
                 span_m=float(np.linalg.norm(m[1,:2]-m[0,:2])))
-            if hasattr(self,'yaw0'): out.update(self.base_diagnostics(obs))
+            if self.yaw0 is not None: out.update(self.base_diagnostics(obs))
         return out
 
 def make_controller(params):
