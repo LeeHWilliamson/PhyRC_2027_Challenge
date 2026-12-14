@@ -41,3 +41,15 @@ class Geometry(unittest.TestCase):
             o,R = frame(pair,head)
             self.assertGreater((R@(head-o))[1],0)
             np.testing.assert_allclose((pair-o)@R.T@R+o,pair)
+
+    def test_contact_direction_and_bounds(self):
+        from contact_advance import advance_plan
+        pair = [{"center_world_m":[x,.3,1.]} for x in [-.2,.2]]
+        for hands in (pair,pair[::-1]):
+            report = dict(status="provisional",hands=hands,head_proxy_world_m=[0,.9,1.1])
+            direction, distance = advance_plan(report,np.array([0.,.08]))
+            np.testing.assert_allclose(direction,[0,1])
+            self.assertAlmostEqual(distance,.30)
+            for center in ([0,.5],[.2,.08],[0,-.3]):
+                with self.assertRaises(ValueError):
+                    advance_plan(report,np.array(center))

@@ -18,6 +18,7 @@ from human_approach import HumanApproach
 from dressing_alignment import DressingAlignment
 from opening_roll import OpeningRoll
 from insertion_widen import InsertionWiden
+from contact_advance import InsertionProbe
 
 # Per-stage action caps. Official evaluator enforces the separate overall budget.
 STAGES = (
@@ -149,10 +150,14 @@ class Sequence:
             # intervening step, saved state, or inherited command array.
 
 
+CONTACT_STAGES = STAGES + (("contact", InsertionProbe, 500),)
+
+
 def load_policy(checkpoint, observation_space, action_space):
-    return Sequence()
+    # Explicit build variant only. No data or targets read from the marker.
+    return Sequence(CONTACT_STAGES if (HERE / "experimental_contact.flag").is_file() else STAGES)
 
 
 def make_controller(params):
     """Fresh-start diagnostic runner. Never accept external hand estimates."""
-    return Sequence()
+    return Sequence(CONTACT_STAGES if params.get("contact_probe") is True else STAGES)

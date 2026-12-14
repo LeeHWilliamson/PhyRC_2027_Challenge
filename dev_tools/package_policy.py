@@ -10,7 +10,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1] / "participant"
 MODULES = set("""
-alignment_planner approach_mapping controller dressing_alignment dual_tabletop_navigation
+alignment_planner approach_mapping contact_advance controller dressing_alignment dual_tabletop_navigation
 dual_tabletop_pregrasp formation_turn garment_contact garment_opening geometry
 hand_localization hem_perception human_approach human_localization insertion_alignment
 insertion_widen navigation_telemetry occupancy_nav opening_roll perception pickup_policy
@@ -46,6 +46,7 @@ spec = importlib.util.spec_from_file_location("phyrc_submitted_policy", Path("po
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 p = module.load_policy(checkpoint=None, observation_space=None, action_space=None)
+assert (p.stages[-1][0]=="contact") == Path("experimental_contact.flag").exists()
 for name, factory, _ in p.stages:
     factory(dict(p.params, hand_reference={}))
 from alignment_planner import search
@@ -60,11 +61,13 @@ for _ in range(2):
 """
 
 
-def build(out):
+def build(out, contact=False):
     entries = files()
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)/"submission.zip"
         with zipfile.ZipFile(tmp, "w") as z:
+            if contact:
+                z.writestr(zipfile.ZipInfo("experimental_contact.flag"), b"")
             for name in entries:
                 z.writestr(zipfile.ZipInfo(name), (ROOT/name).read_bytes(),
                            compress_type=zipfile.ZIP_DEFLATED)
@@ -75,10 +78,12 @@ def build(out):
         out.parent.mkdir(parents=True,exist_ok=True)
         with out.open("xb") as f:
             f.write(data)
-        print(out,len(entries),"files",len(data),"bytes",hashlib.sha256(data).hexdigest())
+        print(out,len(entries)+int(contact),"files",len(data),"bytes",hashlib.sha256(data).hexdigest())
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output",type=Path)
-    build(parser.parse_args().output)
+    parser.add_argument("--contact-probe",action="store_true")
+    args = parser.parse_args()
+    build(args.output, args.contact_probe)
