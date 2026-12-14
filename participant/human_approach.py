@@ -13,6 +13,7 @@ from formation_turn import (FormationTurn, footprint, blocked_centers,
                             reachable, simplify, transport_fabric_mask)
 from human_localization import localize
 from pickup_policy import cloud
+from approach_mapping import shaded_fabric_mask, ClearingObstacleMemory
 
 def grasp_anchored_cloud(points, midpoints, link_radius=.045):
     """Keep blue depth points connected in 3D to either measured grasp.
@@ -76,6 +77,7 @@ class HumanApproach(FormationTurn):
 
     def reset(self):
         super().reset()
+        self.memory=ClearingObstacleMemory()
         self.head=None; self.forward=None; self.keepout=None
         self.localization_history=[]; self.last_localization=-100
 
@@ -133,7 +135,7 @@ class HumanApproach(FormationTurn):
             self.fail("Observed cloth extent too large for bounded observation approach"); return
         self.grid=Grid(self.center,res=.05,half=4.,local_height_aware=True)
         self.grid.robot_geometry=self.mask
-        self.grid.fabric_mask_fn=transport_fabric_mask
+        self.grid.fabric_mask_fn=shaded_fabric_mask
         self.refresh(obs)
         parts=footprint(self.physical,obs)
         margin=.03+self.grid.res/np.sqrt(2)
@@ -160,6 +162,13 @@ class HumanApproach(FormationTurn):
         self.result.update(observation_goal_world_xy=self.turn_center.tolist(),
             translation_waypoints_world_xy=[(self.center+x).tolist() for x in self.waypoints])
         self.change("g5_translate" if self.waypoints else "g6_hold")
+
+    def refresh(self,obs):
+        super().refresh(obs)
+        self.memory.contradict(obs,self.matrix,self.hfov,self.total,self.grid.obstacle_points)
+        self.points,self.sources,self.source_steps,self.persistent,self.memory_rows=self.memory.arrays()
+        self.result.update(depth_cleared_obstacles=self.memory.cleared,
+                           depth_clear_events=self.memory.clear_events)
 
     def change(self,phase):
         # Reuse the tested translation/hold state machine; no rotation.
