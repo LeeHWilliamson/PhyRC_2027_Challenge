@@ -29,6 +29,7 @@ class BilateralLift:
         self.stable=Stable(10); self.loss=Stable(20)
         self.model.reset_monitor(); self.last_sweep=None; self.map_step=-100
         self.m0=None; self.robot=None; self.expansion_progress=0.
+        self.clearance_loss=Stable(20)
 
     def change(self,phase):
         self.phase=phase; self.n=0; self.stable=Stable(10)
@@ -52,6 +53,7 @@ class BilateralLift:
         return dict(near_blue_points=near,visible_blue_points=len(p),height_quantiles_m=q,
             visible_clearance_m=None if q is None else float(q[0]-self.table_z),
             low_fraction=float(np.mean(p[:,2]<self.table_z+self.clearance)) if len(p) else 1.,
+            visible_hanging_depth_m=None if q is None else float(min(m[:,2])-q[0]),
             gap_m=np.asarray(obs["fingertip_origin_distance"]).reshape(2).tolist())
 
     def retained(self,e):
@@ -59,7 +61,8 @@ class BilateralLift:
 
     def clear_cloth(self,e):
         return (e["visible_blue_points"]>=100 and e["visible_clearance_m"] is not None
-                and e["visible_clearance_m"]>=self.clearance and e["low_fraction"]<=.02)
+                and e["visible_clearance_m"]>=self.clearance and e["low_fraction"]<=.02
+                and e["visible_hanging_depth_m"]>=.15)
 
     def refresh(self,obs):
         self.transforms=self.model.prepare(obs,runtime=True)
@@ -189,12 +192,16 @@ class BilateralLift:
                     corners=np.array([[x,y,z] for x in (lo[0],hi[0]) for y in (lo[1],hi[1]) for z in (lo[2],hi[2])])
                     w=(corners@t[:3,:3].T+t[:3,3]+f*shifts[i])@rs[i].T+poses[i,:3]
                     world[i].append((name,w.min(axis=0),w.max(axis=0)))
-            for k,(name,lo,hi) in enumerate(world[0]):
-                for l,(other,lo2,hi2) in enumerate(world[1]):
-                    if (moving[0][k] or moving[1][l]) and np.all(hi+.005>=lo2) and np.all(hi2+.005>=lo):
-                        self.last_sweep=dict(step=self.total,phase=self.phase,component=name,
-                            partner_component=other,fraction=f)
-                        return False
+            lo0,hi0=[np.array([b[k] for b in world[0]]) for k in (1,2)]
+            lo1,hi1=[np.array([b[k] for b in world[1]]) for k in (1,2)]
+            hit=(np.all(hi0[:,None,:]+.005>=lo1[None,:,:],axis=2)&
+                 np.all(hi1[None,:,:]+.005>=lo0[:,None,:],axis=2)&
+                 (np.asarray(moving[0])[:,None]|np.asarray(moving[1])[None,:]))
+            if np.any(hit):
+                k,l=np.argwhere(hit)[0]
+                self.last_sweep=dict(step=self.total,phase=self.phase,component=world[0][k][0],
+                    partner_component=world[1][l][0],fraction=f)
+                return False
         return True
 
     def __call__(self,obs):
@@ -205,7 +212,7 @@ class BilateralLift:
         if not self.guards(obs,m,local,e): return a
         if self.loss.update(not self.retained(e)):
             self.fail("Bilateral visual evidence lost; slip or occlusion"); return a
-        if self.n>500 or self.total>1600:
+        if self.n>600 or self.total>1600:
             self.fail("G4 convergence budget exhausted"); return a
         pending=self.pending(obs,local)
         if self.total%10==0:
@@ -229,16 +236,17 @@ class BilateralLift:
                 else:
                     self.fail("Visible garment not clear of table at bounded lift limit"); return a
         elif self.phase=="g4_level":
-            # Raise only the lower grasp; no downward move to level.
-            self.goals[:,2]=self.level_z
-            if self.stable.update(self.valid(obs,m,local,e)):
+            # Raise only the lower grasp, gradually; preserve horizontal span.
+            if np.max(abs(m[:,2]-self.goals[:,2]))<.018:
+                self.goals[:,2]=np.minimum(self.level_z,self.goals[:,2]+.015/20.)
+            if self.stable.update(np.max(abs(self.goals[:,2]-self.level_z))<1e-8 and self.valid(obs,m,local,e)):
                 self.result["leveled_evidence"]=e
                 self.change("g4_expand" if self.expansion>0 else "g4_hold")
         elif self.phase=="g4_expand":
+            if self.clearance_loss.update(not self.clear_cloth(e)):
+                self.fail("Visible clearance lost during expansion"); return a
             if not self.clear_cloth(e):
                 # Wait for a transient visual change rather than widen blindly.
-                if self.n>100 and not self.clear_cloth(e):
-                    self.fail("Visible clearance lost during expansion"); return a
                 return a
             if np.max(np.linalg.norm(m[:,:2]-self.goals[:,:2],axis=1))<.012 and self.retained(e):
                 self.expansion_progress=min(self.expansion,self.expansion_progress+.008/20.)
@@ -246,6 +254,8 @@ class BilateralLift:
             if self.stable.update(self.expansion_progress>=self.expansion-1e-8 and self.valid(obs,m,local,e)):
                 self.change("g4_hold")
         elif self.phase=="g4_hold":
+            if self.clearance_loss.update(not self.clear_cloth(e)):
+                self.fail("Visible clearance lost during final hold"); return a
             if self.n==1: self.stable=Stable(60)
             if self.stable.update(self.valid(obs,m,local,e)):
                 self.result["final_evidence"]=e
