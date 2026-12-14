@@ -6,7 +6,7 @@ import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"participant"))
 from occupancy_nav import Grid
-from formation_turn import corners, rotated_boxes, blocked_centers, reachable, simplify, transport_fabric_mask
+from formation_turn import corners, rotated_boxes, blocked_centers, reachable, simplify, transport_fabric_mask, ObstacleMemory
 
 class FormationGeometryTests(unittest.TestCase):
     def setUp(self):
@@ -83,6 +83,47 @@ class FabricBoundaryTests(unittest.TestCase):
         m=transport_fabric_mask(rgb,d,np.ones_like(d,bool))
         self.assertTrue(m[0,2]); self.assertFalse(m[0,-1])
         self.assertFalse(m[-1,0])
+
+class ObstacleMemoryTests(unittest.TestCase):
+    def setUp(self):
+        self.memory=ObstacleMemory()
+        self.p=np.array([[.51,.51,.91]])
+        self.s=np.array([[3,12,15]])
+        self.poses=np.array([[0.,0.,0.,1.,0.,0.,0.],[1.,0.,0.,1.,0.,0.,0.]])
+
+    def update(self,step,x=0.,visible=True):
+        self.poses[0,0]=x
+        self.memory.update(self.p if visible else self.p[:0],
+                           self.s if visible else self.s[:0],self.poses,step)
+
+    def test_single_return_expires(self):
+        self.update(525)
+        self.update(545,visible=False)
+        self.assertEqual(len(self.memory.rows),1)
+        self.update(550,visible=False)
+        self.assertEqual(len(self.memory.rows),0)
+
+    def test_stationary_camera_cannot_promote(self):
+        for t in range(0,31,5): self.update(t)
+        self.assertFalse(self.memory.arrays()[3].any())
+
+    def test_stationary_world_return_promoted_with_camera_motion(self):
+        for t in range(0,21,5): self.update(t,x=t*.005)
+        self.assertTrue(self.memory.arrays()[3].all())
+        self.update(100,visible=False)
+        self.assertEqual(len(self.memory.rows),1)
+
+    def test_same_frame_cannot_count_twice(self):
+        for _ in range(6): self.update(0)
+        self.assertEqual(self.memory.arrays()[4][0]["count"],1)
+
+    def test_moving_world_return_expires(self):
+        for t in range(0,31,5):
+            self.p[0,0]=.51+t*.005
+            self.update(t,x=t*.005)
+        self.assertFalse(self.memory.arrays()[3].any())
+        self.update(55,visible=False)
+        self.assertEqual(len(self.memory.rows),0)
 
 if __name__=="__main__":
     unittest.main()
