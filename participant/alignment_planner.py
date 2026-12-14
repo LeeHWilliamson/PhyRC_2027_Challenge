@@ -5,7 +5,7 @@ from rotate_garment import rot
 from formation_turn import corners
 from robot_mask_model import ANCHORS
 
-def search(obs,model,points,theta,target,dz,margin=.025):
+def search(obs,model,points,theta,target,dz,margin=.025, extension_values=(-.10,-.05,0.,.05,.10)):
     poses=np.asarray(obs["base_pose_world"],float)
     q0=np.asarray(obs["joint_position"],float)
     ctl=np.asarray(obs["controller_target"],float)
@@ -63,8 +63,8 @@ def search(obs,model,points,theta,target,dz,margin=.025):
         return result
     rows=[]
     for fraction in (0.,.25,.5,.75,1.):
-        for e0 in (-.10,-.05,0.,.05,.10):
-            for e1 in (-.10,-.05,0.,.05,.10):
+        for e0 in extension_values:
+            for e1 in extension_values:
                 ext=np.array([e0,e1])
                 row=dict(fraction=fraction,extension_delta_m=ext.tolist(),status="rejected")
                 rows.append(row)
