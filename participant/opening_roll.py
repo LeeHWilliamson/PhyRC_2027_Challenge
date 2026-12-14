@@ -163,7 +163,7 @@ class OpeningRoll(FormationTurn):
         self.roll_window.append(actual.copy())
         self.roll_window=self.roll_window[-10:]
         variation=np.ptp(np.asarray(self.roll_window),axis=0)
-        reference_ready=abs(self.reference-target)<1e-8
+        reference_ready=bool(abs(self.reference-target)<1e-8)
         position_ready=bool(max(abs(actual-target))<np.deg2rad(2))
         window_ready=len(self.roll_window)==10 and bool(max(variation)<np.deg2rad(.5))
         stable=reference_ready and position_ready and window_ready
