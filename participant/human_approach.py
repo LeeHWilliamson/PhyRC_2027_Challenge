@@ -1,0 +1,155 @@
+"""G7: approach a human-relative observation waypoint, without dressing contact.
+
+Only public RGB-D and robot measurements. Fixed formation orientation in
+this experiment; no precise hand targeting, no hidden geometry. Reuses
+FormationTurn's feedback, retention checks and live collision memory.
+"""
+import numpy as np
+from controller import Stable
+from occupancy_nav import Grid
+from geometry import yaw_from_pose, wrap_angle
+from robot_mask_model import RobotMaskModel
+from formation_turn import (FormationTurn, footprint, blocked_centers,
+                            reachable, simplify, transport_fabric_mask)
+from human_localization import localize
+from pickup_policy import cloud
+
+def observation_route(grid, blocked, seen, center, head, forward, keepout, standoff, radius):
+    """Select a reachable front observation cell, never cross the cloth keepout."""
+    xy=grid.origin+np.moveaxis(np.indices(blocked.shape),0,-1)*grid.res
+    # Include half-cell diagonal and tracking tolerance in the path keepout.
+    unsafe=np.linalg.norm(xy-head,axis=-1)<keepout+.025+grid.res/np.sqrt(2)
+    blocked=blocked|unsafe
+    start=grid.cell(center)
+    dist,prev=reachable(blocked,start,grid.res,seen)
+    target=head+standoff*forward
+    options=[]
+    for cell,cost in dist.items():
+        x=grid.world(cell)
+        if np.linalg.norm(x-center)>radius or np.linalg.norm(x-target)>.22: continue
+        delta=x-head
+        if delta@forward<standoff-.12: continue
+        options.append((float(np.linalg.norm(x-target)+.08*cost),cost,cell))
+    if not options: return blocked,None,len(dist),0
+    _,_,cell=min(options)
+    path=[cell]
+    while path[-1]!=start: path.append(prev[path[-1]])
+    return blocked,simplify(path[::-1]),len(dist),len(options)
+
+class HumanApproach(FormationTurn):
+    def __init__(self,params):
+        super().__init__(params)
+        self.human_model=RobotMaskModel.load(params["robot_mask_model_path"],.025)
+        self.standoff=float(params.get("approach_standoff_m",1.15))
+        if not 1.0<=self.standoff<=1.6: raise ValueError("Expected approach standoff 1.0..1.6 m")
+
+    def reset(self):
+        super().reset()
+        self.head=None; self.forward=None; self.keepout=None
+        self.localization_history=[]; self.last_localization=-100
+
+    def estimate(self,obs):
+        r=localize(obs,self.matrix,self.hfov,self.human_model)
+        candidates=[{k:v for k,v in x.items() if not k.endswith("_indices")} for x in r["candidates"]]
+        self.localization_history.append(dict(step=self.total,candidates=candidates,
+                                              geometry_hold=r["geometry_hold"]))
+        self.last_localization=self.total
+        if r["geometry_hold"] or len(candidates)!=1: return None
+        o=candidates[0]["orientation"]
+        if o["status"]!="provisional": return None
+        return np.asarray(o["head_proxy_world_m"])[:2],np.asarray(o["forward_xy"])
+
+    def initialize(self,obs):
+        m,local,counts=self.measure(obs)
+        if not np.all(obs["gripper_close_command"]) or min(counts)<8:
+            self.fail("Expected retained bilateral grasp"); return
+        self.center=m[:,:2].mean(axis=0)
+        self.span=float(np.linalg.norm(m[1,:2]-m[0,:2]))
+        self.pose0=np.asarray(obs["base_pose_world"],float).copy()
+        self.yaw0=np.array([yaw_from_pose(x) for x in self.pose0])
+        self.ctl0=np.asarray(obs["controller_target"],float).copy(); self.local0=local.copy()
+        self.gap0=np.asarray(obs["fingertip_origin_distance"],float).reshape(2)
+        if self.span<.18 or abs(m[1,2]-m[0,2])>.035:
+            self.fail("Expected separated, leveled grasp"); return
+        self.m0=m.copy()
+        estimate=self.estimate(obs)
+        if estimate is None:
+            self.fail("No unique provisional human orientation"); return
+        self.head,self.forward=estimate
+        span_axis=(m[1,:2]-m[0,:2])/self.span
+        alignment=float(np.degrees(np.arcsin(np.clip(abs(span_axis@self.forward),0,1))))
+        self.result.update(human_head_proxy_world_xy=self.head.tolist(),
+            human_forward_world_xy=self.forward.tolist(),
+            span_transverse_error_deg=alignment)
+        # This observation stage preserves orientation even when imperfectly
+        # transverse; no threading or assumption of correct shirt facing.
+        blue=np.concatenate([cloud(obs,i,self.matrix) for i in (0,1)])
+        cloth_radius=float(np.max(np.linalg.norm(blue[:,:2]-self.center,axis=1))) if len(blue) else 0.
+        # Provisional observation-only buffer, not a human dimension obtained
+        # from simulator internals. Include observed cloth radius + 70 cm.
+        self.keepout=.70+max(.25,cloth_radius)
+        standoff=max(self.standoff,self.keepout+.16)
+        self.result.update(observed_cloth_radius_m=cloth_radius,cloth_center_keepout_m=self.keepout,
+            observation_standoff_m=standoff,desired_observation_world_xy=(self.head+standoff*self.forward).tolist())
+        if standoff>1.8:
+            self.fail("Observed cloth extent too large for bounded observation approach"); return
+        self.grid=Grid(self.center,res=.05,half=4.,local_height_aware=True)
+        self.grid.robot_geometry=self.mask
+        self.grid.fabric_mask_fn=transport_fabric_mask
+        self.refresh(obs)
+        parts=footprint(self.physical,obs)
+        margin=.03+self.grid.res/np.sqrt(2)
+        blocked=blocked_centers(self.grid,self.points,parts,self.center,0.,margin)
+        self.plan_blocked=blocked.copy()
+        if blocked[self.grid.cell(self.center)]:
+            self.record_collision(obs,np.zeros((2,9)),margin=margin)
+            self.fail("Initial formation intersects conservative observed obstacle envelope"); return
+        seen=np.ones_like(blocked)
+        for pose in self.pose0:
+            shift=np.rint((pose[:2]-self.center)/self.grid.res).astype(int)
+            idx=np.indices(seen.shape); x=idx[0]+shift[0]; y=idx[1]+shift[1]
+            inside=(x>=0)&(x<self.grid.n)&(y>=0)&(y<self.grid.n)
+            seen &= inside & self.grid.seen[np.clip(x,0,self.grid.n-1),np.clip(y,0,self.grid.n-1)]
+        self.plan_blocked,path,n,candidates=observation_route(self.grid,blocked,seen,self.center,
+            self.head,self.forward,self.keepout,standoff,self.radius)
+        self.result.update(reachable_cells=n,observation_candidates=candidates,
+            planning_margin_m=float(margin),initial_span_m=self.span)
+        if path is None:
+            self.fail("No reachable front observation waypoint outside cloth keepout"); return
+        self.waypoints=[self.grid.world(c)-self.center for c in path[1:]]
+        self.turn_center=self.grid.world(path[-1])
+        self.target_theta=0.; self.leg_start=np.zeros(2)
+        self.result.update(observation_goal_world_xy=self.turn_center.tolist(),
+            translation_waypoints_world_xy=[(self.center+x).tolist() for x in self.waypoints])
+        self.change("g5_translate" if self.waypoints else "g6_hold")
+
+    def change(self,phase):
+        # Reuse the tested translation/hold state machine; no rotation.
+        if phase=="g6_rotate": phase="g6_hold"
+        super().change(phase)
+        if phase=="g6_hold": self.stable=Stable(60)
+
+    def guard(self,obs,m,local,counts,settled=False):
+        if not super().guard(obs,m,local,counts,settled): return False
+        if self.head is not None and self.keepout is not None:
+            distance=float(np.linalg.norm(m[:,:2].mean(axis=0)-self.head))
+            self.result["human_head_to_grasp_center_m"]=distance
+            if distance<self.keepout:
+                self.fail("Entered conservative cloth center human keepout"); return False
+        if self.head is not None and (self.total-self.last_localization>=40 or settled):
+            estimate=self.estimate(obs)
+            if estimate is not None:
+                h,f=estimate
+                shift=float(np.linalg.norm(h-self.head))
+                angle=float(np.degrees(np.arccos(np.clip(f@self.forward,-1,1))))
+                self.result.update(latest_head_shift_m=shift,latest_forward_difference_deg=angle)
+                if shift>.25 or angle>35:
+                    self.fail("New human estimate conflicts with cached approach reference"); return False
+        return True
+
+    def diagnostics(self,obs):
+        return dict(super().diagnostics(obs),localization_history=self.localization_history,
+                    stage="G7 observation approach; translation only")
+
+def make_controller(params):
+    return HumanApproach(params)
