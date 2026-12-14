@@ -13,7 +13,10 @@ from insertion_alignment import measure_alignment, rank_retractions
 class InsertionWiden(FormationTurn):
     base_hold=OpeningRoll.base_hold
     base_diagnostics=OpeningRoll.base_diagnostics
-    refresh=OpeningRoll.refresh
+    def refresh(self,obs):
+        super().refresh(obs)
+        self.memory.contradict(obs,self.matrix,self.hfov,self.total,self.grid.obstacle_points)
+        self.points,self.sources,self.source_steps,self.persistent,self.memory_rows=self.memory.arrays()
 
     def __init__(self,params):
         super().__init__(params)
@@ -29,7 +32,6 @@ class InsertionWiden(FormationTurn):
         self.reference=np.zeros(2)
         self.target=np.zeros(2)
         self.retry=0
-        self.best_deficit=None
         self.previous_deficit=None
 
     def initialize(self,obs):
@@ -153,7 +155,7 @@ class InsertionWiden(FormationTurn):
             self.change("success"); return
         # Execute only the first proportional <=2 cm increment; reobserve.
         step=delta*min(1.,.02/max(delta))
-        self.target=np.minimum(.06,np.maximum(self.reference,actual)+step)
+        self.target=np.minimum(.06,self.reference+step)
         self.change("retract")
 
     def status(self,obs):
