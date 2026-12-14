@@ -9,6 +9,7 @@ from occupancy_nav import Grid
 from approach_mapping import ClearingObstacleMemory, shaded_fabric_mask
 from robot_mask_model import RobotMaskModel, ANCHORS
 from insertion_alignment import measure_alignment, rank_retractions
+from garment_contact import GarmentContact, FINGERS
 
 class InsertionWiden(FormationTurn):
     base_hold=OpeningRoll.base_hold
@@ -33,6 +34,9 @@ class InsertionWiden(FormationTurn):
         self.target=np.zeros(2)
         self.retry=0
         self.previous_deficit=None
+        self.contact_events=[]
+        self.contact_count=0
+        self.contact_keys=set()
 
     def initialize(self,obs):
         m,_,c=self.measure(obs)
@@ -87,6 +91,7 @@ class InsertionWiden(FormationTurn):
     def sweep(self,obs,a):
         q0=np.asarray(obs["joint_position"],float)
         poses=np.asarray(obs["base_pose_world"],float)
+        contact=None
         for dt in (0.,.075,.15):
             q=q0.copy()
             q[:,4:8]+=a[:,4,None]*1.21*dt/4
@@ -106,6 +111,21 @@ class InsertionWiden(FormationTurn):
                         rad=.18 if name=="column" else .22
                         c=v[:,:2].mean(0); lo[:2]=c-rad; hi[:2]=c+rad
                     hit=np.all((self.points>=lo-.012)&(self.points<=hi+.012),axis=1)
+                    if name in FINGERS and np.any(hit):
+                        if contact is None:
+                            contact=GarmentContact(obs,self.matrix,self.hfov)
+                        for j in np.flatnonzero(hit):
+                            row=self.memory_rows[j]
+                            evidence=contact.evidence(i,name,self.points[j],row.get("rgb"))
+                            if evidence is None: continue
+                            hit[j]=False
+                            key=(self.total,i,name,tuple(self.sources[j]),int(self.source_steps[j]))
+                            if key not in self.contact_keys:
+                                self.contact_keys.add(key)
+                                self.contact_count+=1
+                                self.contact_events.append(dict(step=self.total,robot=i,component=name,
+                                    point_world_m=self.points[j].tolist(),source=self.sources[j].tolist(),
+                                    source_step=int(self.source_steps[j]),rgb=row.get("rgb"),**evidence))
                     if np.any(hit):
                         self.last_collision=dict(step=self.total,robot=i,component=name,horizon_s=dt,
                             points_world_m=self.points[hit][:30].tolist(),sources=self.sources[hit][:30].tolist())
@@ -201,6 +221,7 @@ class InsertionWiden(FormationTurn):
     def diagnostics(self,obs):
         out=dict(self.result,phase=self.phase,steps=self.total,transitions=self.history,
             milestones=self.milestones,last_collision=self.last_collision,geometry_warning_frames=self.mask.warning_frames,
+            garment_contact_exception_count=self.contact_count,garment_contact_events=self.contact_events,
             reference_retraction_m=self.reference.tolist(),target_retraction_m=self.target.tolist())
         if self.m0 is not None:
             m,_,c=self.measure(obs)
