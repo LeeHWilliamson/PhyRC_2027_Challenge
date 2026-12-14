@@ -39,6 +39,7 @@ class OpeningRoll(FormationTurn):
         super().reset()
         self.memory=ClearingObstacleMemory()
         self.milestones=[]; self.reference=0.; self.index=1
+        self.roll_window=[]; self.convergence={}
     def refresh(self,obs):
         super().refresh(obs)
         self.memory.contradict(obs,self.matrix,self.hfov,self.total,self.grid.obstacle_points)
@@ -159,20 +160,37 @@ class OpeningRoll(FormationTurn):
             self.refresh(obs)
             if not self.sweep(obs,[q,q+a[:,7]*5.5*.075,q+a[:,7]*5.5*.15]):
                 self.fail("Observed obstruction in live wrist sweep"); return np.zeros_like(a)
-        stable=abs(self.reference-target)<1e-8 and max(abs(actual-target))<np.deg2rad(2) and max(abs(np.asarray(obs["joint_velocity"])[:,10]))<.05
+        self.roll_window.append(actual.copy())
+        self.roll_window=self.roll_window[-10:]
+        variation=np.ptp(np.asarray(self.roll_window),axis=0)
+        reference_ready=abs(self.reference-target)<1e-8
+        position_ready=bool(max(abs(actual-target))<np.deg2rad(2))
+        window_ready=len(self.roll_window)==10 and bool(max(variation)<np.deg2rad(.5))
+        stable=reference_ready and position_ready and window_ready
+        self.convergence=dict(reference_deg=float(np.degrees(self.reference)),
+            milestone_target_deg=float(np.degrees(target)),measured_roll_deg=np.degrees(q).tolist(),
+            controller_target_deg=np.degrees(ctl).tolist(),
+            signed_progress_deg=np.degrees(actual).tolist(),
+            tracking_error_deg=np.degrees(actual-target).tolist(),
+            window_variation_deg=np.degrees(variation).tolist(),
+            window_samples=len(self.roll_window),reference_ready=reference_ready,
+            position_ready=position_ready,window_ready=window_ready)
         if self.phase.startswith("roll_") and self.stable.update(stable):
             self.change("hold_%03d"%(15*self.index))
         if self.phase.startswith("hold_") and self.n>=30 and stable:
             self.record_milestone(obs,15*self.index)
             if self.index*15>=self.limit:
                 self.change("success"); return np.zeros_like(a)
-            self.index+=1; self.change("roll_%03d"%(15*self.index))
+            self.index+=1; self.roll_window=[]; self.change("roll_%03d"%(15*self.index))
         # While holding, avoid repeatedly resetting the phase/milestone.
         if self.n>400: self.fail("Roll increment stalled"); return np.zeros_like(a)
         return a
     def diagnostics(self,obs):
         out=dict(self.result,phase=self.phase,steps=self.total,transitions=self.history,
-            milestones=self.milestones,last_collision=self.last_collision,geometry_warning_frames=self.mask.warning_frames)
+            milestones=self.milestones,last_collision=self.last_collision,geometry_warning_frames=self.mask.warning_frames,
+            convergence=dict(self.convergence,stable_count=self.stable.count),
+            measured_roll_deg=np.degrees(np.asarray(obs["joint_position"])[:,10]).tolist(),
+            controller_roll_target_deg=np.degrees(np.asarray(obs["controller_target"])[:,4]).tolist())
         if self.m0 is not None:
             m,_,c=self.measure(obs)
             out.update(near_blue_points=c,tip_drift_m=np.linalg.norm(m-self.m0,axis=1).tolist(),
