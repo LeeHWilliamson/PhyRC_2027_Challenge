@@ -107,6 +107,48 @@ def simplify(path):
         if tuple(np.subtract(b,a))!=tuple(np.subtract(c,b)): out.append(b)
     return out+[path[-1]]
 
+class ObstacleMemory:
+    """Recent returns plus world-stationary evidence, keyed by voxel/camera.
+
+    A voxel earns persistence only after distinct observations spanning at
+    least 1 s AND camera motion of at least 8 cm or 8 degrees. Repeated
+    views from a stationary robot alone cannot promote a carried artifact.
+    Unconfirmed returns expire after 1 s. Evidence gaps restart promotion.
+    """
+    def __init__(self,ttl=20,confirm_span=20,min_views=4):
+        self.ttl=ttl; self.confirm_span=confirm_span; self.min_views=min_views
+        self.rows={}; self.expired=0; self.promoted=0
+
+    def update(self,points,sources,poses,step,rgb=None):
+        for key,row in list(self.rows.items()):
+            if not row["persistent"] and step-row["last"]>self.ttl:
+                del self.rows[key]; self.expired+=1
+        if not len(points): return
+        keys=np.column_stack((np.floor(points/.025).astype(int),sources[:,0]))
+        _,idx=np.unique(keys,axis=0,return_index=True)
+        for j in idx:
+            key=tuple(keys[j]); source=sources[j]; pose=poses[int(source[0])-3]
+            row=self.rows.get(key)
+            if row is None:
+                row=dict(first=step,last=step,count=1,pose=pose.copy(),persistent=False)
+                self.rows[key]=row
+            elif step>row["last"]:
+                row["count"]+=1
+                row["last"]=step
+                moved=(np.linalg.norm(pose[:2]-row["pose"][:2])>=.08 or
+                    abs(wrap_angle(yaw_from_pose(pose)-yaw_from_pose(row["pose"])))>=np.deg2rad(8))
+                if not row["persistent"] and row["count"]>=self.min_views and step-row["first"]>=self.confirm_span and moved:
+                    row["persistent"]=True; self.promoted+=1
+            row.update(point=points[j].copy(),source=source.copy(),
+                rgb=None if rgb is None else rgb[source[0],source[2],source[1],:3].tolist())
+
+    def arrays(self):
+        rows=list(self.rows.values())
+        return (np.asarray([r["point"] for r in rows],float).reshape(-1,3),
+                np.asarray([r["source"] for r in rows],int).reshape(-1,3),
+                np.asarray([r["last"] for r in rows],int),
+                np.asarray([r["persistent"] for r in rows],bool),rows)
+
 class FormationTurn:
     def __init__(self,params):
         self.matrix=np.asarray(params["head_base_from_optical"],float)
@@ -130,6 +172,9 @@ class FormationTurn:
         self.points=np.empty((0,3)); self.sources=np.empty((0,3),int)
         self.source_steps=np.empty(0,int)
         self.plan_blocked=None; self.turn_masks=[]
+        self.memory=ObstacleMemory(); self.memory_rows=[]
+        self.persistent=np.empty(0,bool); self.sweep_rechecks=[]
+        self.blocked_since=None
 
     def change(self,phase):
         self.phase=phase; self.n=0; self.stable=Stable(10)
@@ -150,17 +195,9 @@ class FormationTurn:
     def refresh(self,obs):
         t=self.mask.prepare(obs,runtime=True)
         self.grid.observe(obs,self.matrix,self.hfov,t)
-        # Persist supported stationary environmental returns across changing
-        # viewpoints. Latest sample per 25 mm voxel/camera preserves provenance.
-        p=self.grid.obstacle_points; s=self.grid.obstacle_sources
-        points=np.concatenate((self.points,p))
-        sources=np.concatenate((self.sources,s))
-        steps=np.r_[self.source_steps,np.full(len(p),self.total,int)]
-        if len(points):
-            keys=np.column_stack((np.floor(points/.025).astype(int),sources[:,0]))
-            _,idx=np.unique(keys[::-1],axis=0,return_index=True)
-            idx=len(points)-1-idx
-            self.points=points[idx]; self.sources=sources[idx]; self.source_steps=steps[idx]
+        self.memory.update(self.grid.obstacle_points,self.grid.obstacle_sources,
+            np.asarray(obs["base_pose_world"],float),self.total,np.asarray(obs["rgb"]))
+        self.points,self.sources,self.source_steps,self.persistent,self.memory_rows=self.memory.arrays()
         self.last_map=self.total
         self.result['fabric_boundary_sample_counts_by_camera']={str(k):v for k,v in self.grid.fabric_boundary_counts.items()}
         if self.total==0:
@@ -292,7 +329,11 @@ class FormationTurn:
                     if np.any(hit):
                         self.last_collision=dict(step=self.total,robot=i,component=name,fraction=f,
                             point_count=int(hit.sum()),points_world_m=points[hit][:50].tolist(),
-                            sources=self.sources[hit][:50].tolist(),observation_steps=self.source_steps[hit][:50].tolist())
+                            sources=self.sources[hit][:50].tolist(),observation_steps=self.source_steps[hit][:50].tolist(),
+                            point_evidence=[dict(first_step=int(row["first"]),last_step=int(row["last"]),
+                                distinct_views=int(row["count"]),persistent=bool(row["persistent"]),
+                                age_steps=int(self.total-row["last"]),rgb=row["rgb"])
+                                for row in [self.memory_rows[j] for j in np.flatnonzero(hit)[:50]]])
                         return False
                     world[i].append((name,lo,hi))
             lo0,hi0=[np.array([b[k] for b in world[0]]) for k in (1,2)]
@@ -351,7 +392,7 @@ class FormationTurn:
         ctl=np.asarray(obs["controller_target"],float)
         yaw_error=np.array([wrap_angle(self.yaw0[i]+self.theta-yaw_from_pose(poses[i])) for i in (0,1)])
         tracking=np.max(np.linalg.norm(m[:,:2]-self.goals()[:,:2],axis=1))
-        advance=tracking<.025 and max(abs(yaw_error))<np.deg2rad(4) and min(c)>=8
+        advance=self.blocked_since is None and tracking<.025 and max(abs(yaw_error))<np.deg2rad(4) and min(c)>=8
         if self.phase=="g5_translate":
             end=self.waypoints[self.leg]; d=end-self.leg_start; length=np.linalg.norm(d)
             if advance: self.progress=min(length,self.progress+self.speed/20.)
@@ -385,7 +426,28 @@ class FormationTurn:
             pending=ctl[i,0]-self.ctl0[i,0]-(local[i,2]-self.local0[i,2])
             a[i,3]=bounded_position(tip_e[2],pending,1.54,.06,4.)
         if not self.record_collision(obs,a):
-            self.fail("Observed obstruction in live formation sweep"); return np.zeros_like(a)
+            first=self.last_collision
+            # Refresh the latest public frame; do not erase confirmed or
+            # still-recent obstacles just because they are now occluded.
+            if self.last_map!=self.total: self.refresh(obs)
+            if not self.record_collision(obs,a):
+                evidence=self.last_collision.get("point_evidence",[])
+                # Only unconfirmed, non-current returns can be waited out.
+                # Current evidence, persistent evidence and partner overlap
+                # remain hard stops. Freeze shared reference during the wait.
+                stale_only=bool(evidence) and self.last_collision["point_count"]<=len(evidence) and all(
+                    not x["persistent"] and x["age_steps"]>0 for x in evidence)
+                if self.blocked_since is None:
+                    self.blocked_since=self.total
+                    self.sweep_rechecks.append(dict(step=self.total,initial=first,
+                        refreshed=self.last_collision,waiting=stale_only))
+                if stale_only and self.total-self.blocked_since<=self.memory.ttl+5:
+                    return np.zeros_like(a)
+                self.fail("Observed obstruction in live formation sweep"); return np.zeros_like(a)
+            self.sweep_rechecks.append(dict(step=self.total,initial=first,cleared_on_refresh=True))
+        if self.blocked_since is not None:
+            self.sweep_rechecks.append(dict(step=self.total,waited_steps=self.total-self.blocked_since,cleared=True))
+            self.blocked_since=None
         return a
 
     def save_debug_map(self,obs,path):
@@ -420,7 +482,11 @@ class FormationTurn:
     def diagnostics(self,obs):
         out=dict(self.result,phase=self.phase,steps=self.total,transitions=self.history,
             last_collision=self.last_collision,geometry_warning_frames=self.mask.warning_frames,
-            reference_rotation_deg=float(np.degrees(self.theta)),leg_index=self.leg)
+            reference_rotation_deg=float(np.degrees(self.theta)),leg_index=self.leg,
+            obstacle_memory=dict(recent_unconfirmed=int((~self.persistent).sum()),
+                persistent=int(self.persistent.sum()),expired=self.memory.expired,promoted=self.memory.promoted,
+                ttl_steps=self.memory.ttl,confirmation_span_steps=self.memory.confirm_span,
+                min_distinct_views=self.memory.min_views),sweep_rechecks=self.sweep_rechecks)
         if self.m0 is not None:
             m,_,c=self.measure(obs)
             out.update(midpoints_world_m=m.tolist(),near_blue_points=c,
