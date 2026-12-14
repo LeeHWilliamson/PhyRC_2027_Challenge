@@ -208,7 +208,7 @@ class InsertionWiden(FormationTurn):
             self.refresh(obs)
             if not self.sweep(obs,a):
                 self.fail("Observed obstruction in combined base/arm sweep"); return np.zeros_like(a)
-        ready=bool(max(abs(self.reference-self.target))<1e-7 and max(abs(actual-self.target))<.003
+        ready=bool(max(abs(self.reference-self.target))<1e-7 and max(abs(actual-self.target))<.006
                    and max(abs(ctl[:,1]-desired))<.002)
         if self.phase=="retract" and self.stable.update(ready):
             self.change("hold")
