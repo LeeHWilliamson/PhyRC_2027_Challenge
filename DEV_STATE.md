@@ -1,5 +1,86 @@
 # DEV_STATE.md — PhyRC Stage 1 sprint
 
+## 2026-12-14 · Fresh-reset integration and audit
+
+**Read this section first.** Work is isolated on `integrated-public-policy` from `dual-tabletop-pickup` at `5f50f13`. Last policy change `136691d`. Earlier entries below are historical. The running batch uses its existing checkout. No simulator, container, training, scoring or submission was run here. No batch outcome inferred.
+
+### Decision and current reach
+
+Get one continuous trial and inspect the first failing transition before spending another night on sweeps. Pickup matters for raw points. The last 45 points need dressing, and the tie-break clock starts at shirt/person contact. A faster scan cannot substitute for threading. Prior results on 47 establish individual motions with staged resets through widening. They do not establish a single continuous run, generalization or a score. Raised navigation on 48 was reported successful. Keep raised travel on and persistence off pending evidence from the current comparison.
+
+- `participant/policy.py` exposes the official adapter and stage runner factory. It starts fresh, evaluates only the active controller, emits one finite normalized float32 action per tick and clears all episode state on reset. Enter the next controller only after success, 20 neutral actions and a fresh success and base speed check (at most 0.05 m/s). Neutral keeps grip intent and existing joint setpoints. It cannot cancel queued motion. Faults, malformed actions, timeouts and failed handoffs latch neutral until reset. Inspect stdout [sequence] events and the stage runner report. A terminal controller failure still consumes the remaining official episode with neutral calls.
+- Navigation → open hover → first acquisition → second acquisition → lift/level/expand → formation turn → approach → alignment → roll → widen. Each stage reconstructs geometry from current measurements. The parked robot closest to each detected endpoint determines the G1 assignment. G3 identifies the existing holder by intent and checks elevated fabric. Grasp midpoints, gap and current targets are remeasured at transport boundaries. Only the hand estimates require long-lived perceptual state. Maps do not cross stages.
+- G7 reuses its existing head localization at ticks 0,40,… for `OnlineHands`. Keep the initial head and forward direction in world coordinates while the face disappears. Cluster candidates by side and position, count distinct ticks, reject ambiguous pairs and transfer a provisional report to G8/G9 in memory. No other trial or host file provides targets. A short approach with fewer than three usable samples fails. Repeated views are correlated. Even a confident cluster may be wrist skin.
+- Default success means widening finished. It cannot intentionally earn sleeve, neck or orientation awards. Experimental contact adds one straight approach using both bases, fixed lift and wrist targets, shared progress limited by the slower base, and existing G9b collision checks. Direction is the hand-line normal toward the estimated head. Travel uses measured grasp-center gap plus a trial allowance of 8 cm, capped at 40 cm. It rejects out-of-range frontal geometry. The old staged probe keeps a 30 cm default with the new geometry and settling guards. **Experimental completion only means travel.** No verified aperture, sleeve detector, shoulder pull, head passage, front identification or release controller exists.
+
+### Evidence and audit
+
+| Area | Finding and consequence |
+|---|---|
+| Inputs and compliance | Reviewed RULES, DATA, POLICY, EVALUATION and the interface. Packaged controllers read public RGB, depth, depth_valid, joint_position, base_pose_world, base_twist_world, grasp_pose_base, fingertip_position_base, fingertip_origin_distance, controller_target and gripper_close_command. Head cameras 3/4, optical Z, base XYZ + WXYZ, joint angles in radians. Robot-only static calibration and measured poses enter FK. No seed branch, spawn transform, debug matrix, archive, slot, human/garment mesh, outcome or evaluator input found. No training data or external weights. Official verification remains outstanding. |
+| Retired paths | Earlier single pickup, suspended seam, saved translation legs and diagnostic adapters are outside the sequence. Avoid importing a legacy controller to obtain one utility. The package now uses geometry.rot directly. pickup_policy and rolling_pickup remain dependencies for cloud and garment_local only. The prior hand report supplied by a host script is unsuitable for independent evaluation. |
+| Navigation | Nominal 0.83 m standoff, 45 mm inset/inward offsets, 0.25 m staging, fixed scan and both assignments/orders. Unknown is penalized but traversable. Grid spacing 50 mm, inflation 260 mm and partner exclusion 520 mm do not cover full arm sweeps. Inflation-only escape is allowed at the initial cell. Raw hits, partner exclusion and diagonal corners must block. Fresh evidence expires after 20 ticks. Rotation in place lacks a full articulated future clearance test. Raising to 0.72 m assumes low obstacles. Height, camera occlusion, a nearby partner and missed thin edges remain risks. |
+| Independent stall check | Existing nav_stalls_v1 summary, historical short sweep versus final-view minimum gaps in mm, 48 about −14/+337, 50 −14/+17, 55 +47/+175. Historical boxes suggest missed fingertip/table interference on 48/50. They do not explain 55 or prove contact. Maximum moving radii in those logs were 0.505–0.556 m. The supplied robot mesh summary's static maximum radius 0.491 m is pose dependent. Do not shrink inflation or classify every stall as a table hit. |
+| Pixel frames | Hem, blue cloud, rolling garment and G2 support use (128,128) at 256². Occupancy, hands, rim, contact and inverse free-space checks use (127.5,127.5). At 70° the discrepancy is 2.74 mm per optical axis per metre. Both conventions are internally paired in several places. Preserved the tuned acquisition geometry pending paired public reprojection checks. Compare a visible fingertip and table plane before changing all forward and inverse calls together. Public scales assumed 0.616, 2.86, 1.54, 1.21, 5.5 and 20 Hz. Verify against the runtime manifest. |
+| G1–G4 | Fixed robot 1 first, relative +90° roll and planar gold/blue thresholds depend on the parked view. G2 inherits G1 initialization and reacquires the hem under open fingers. Contact via gap reduction or lag can mean fabric or table. G2 exempts finger components during contact phases. G1/G2 have less partner protection than G3. G3's planar reestimate, 75 mm lateral and 0.10–0.52 m extension bounds can reject folds. G4 uses global blue quantiles vulnerable to background clutter. Its clearance and 30 mm expansion are proxies. Do not interpret intent, near-blue counts or a settled flag as points. |
+| Transport and approach | Fixed 180° turn is the biggest layout assumption. Neither hem tangent sign nor PCA tells which side is front. Optional skin hint ranks feasible turn centers only. G7 translates at fixed orientation, then G8 limits correction to 30°, 10 cm lift and 65 cm translation. If good grasps repeatedly fail there, evaluate signed partial turns from observed human bearing and feasible swept paths before changing the grasp. G8 pretranslation progress intentionally carries into the final translation. |
+| Collision model | Both robots are masked from depth. Sparse stride-three observations, three-sample voxel support and shaded fabric growth can suppress true obstacles. Memory can preserve moving cloth or expire real surfaces. Sampled boxes miss between-sample motion and queued lag, especially near roll and yaw. G9b exempts only local finger hits with color and grasp support in execution. Its candidate planner may still reject those hits. No cloth swept volume. Added provenance to rejected sweeps and a stop on reported wrist-chain mismatch in integrated manipulation. Finger-only residuals remain approximate. |
+| G9 | Roll uses authored limits with 2° reserve. Widening minimizes visible edge shortfall, which can reduce depth. Prior G9b reduced shortfall roughly 75→20 mm while center depth fell 223→139 mm. A worsened or non-improving metric can also end G9b successfully. The optional probe checks approach geometry but cannot infer free aperture or reliably distinguish a fold from a sleeve. |
+
+### Offline checks performed
+
+- 46 unittest cases passed plus standalone head mask, navigation telemetry and FK scripts. Includes real static model startup on synthetic measurements, mocked transitions, hand fusion, failure latching, voxel and box equivalence, collision attribution, sign and frame checks. Synthetic startup does not validate motion. Both zips imported in isolated Python processes outside the checkout, instantiated all stages and rejected a bad reset twice. Repeat baseline archive was byte-identical here.
+- Rebuilt static constants with usd-core 26.11, SciPy 1.17.0 and NumPy 2.3.5 using the locked published Stretch USD only. `participant/stretch.json` includes head transform, 70° FOV, authored roll limits, joint tree, boxes and visible finger convex hull vertices. Linear extrema survive convex hull reduction. On 43 saved opening_roll_observations frames, max FK grasp and tip position residuals each below 1 micrometre, max grasp orientation residual 0.000043°, full versus compact combined finger bounds identical. One provisional broad rim in 41/43 frames, width 0.376–0.401 m. These frames end at tick 420 of a prior roll, not a completed G9b.
+- Sparse replay on that roll archive found both hands on all 11 samples, span 0.399 m, maximum per-side spread 8.8/2.6 mm. Midpoint differs from earlier G7 report by 26 mm horizontally, 27 mm in 3D. View-dependent bias is plausible. These are different observation windows, not localization ground truth. On the last saved frame, roll, widen and advance each separately produced finite first actions with a hand report derived from earlier samples. No actions were executed. Need the true G7 trajectory to compare online and offline estimates directly.
+- Voxel support and axis-aligned box checks now use array operations, and obstacle promotion skips unnecessary pose comparisons. On one repeated public roll frame with 2,427 memory rows, formation measure + sweep fell from about 15 to 8 ms here. This excludes refresh, planning and simulator costs. Track 0.05 × ticks + cumulative inference seconds. For 9,000 actions the mean call budget is 50 ms. No proof of meeting 900 s.
+
+### Next experiments in priority order
+
+1. Let the current batch finish. Record outcomes by layout and first failing phase. Preserve its checkout and outputs. After it is idle, use the following from the repo root. Use fresh output names on repeats. No simultaneous Isaac jobs.
+
+```bash
+git fetch origin integrated-public-policy
+git switch --track origin/integrated-public-policy
+python3 -m unittest discover -s dev_tools
+python3 dev_tools/test_head_mask.py
+python3 dev_tools/test_navigation_telemetry.py
+python3 dev_tools/test_robot_mask_model.py
+python3 dev_tools/package_policy.py output/precontact_v1.zip
+python3 dev_tools/package_policy.py output/contact_v1.zip --contact-probe
+```
+
+2. If the G7 v3 observation directory exists, compare to the earlier same-trial hand report before simulator time. Use numeric tick files from one uninterrupted trial only. Expect about 25 frames and a span near the previously reported 0.383 m. Investigate missing ticks, camera order, calibration and clustering if different. Never load this output into policy.
+
+```bash
+python3 dev_tools/replay_online_hands.py output/experiments/human_approach_v3/trial_0000/observations
+```
+
+3. Run one continuous 47 diagnostic through the optional probe. The prefix is identical to baseline. Expect stable transitions through G4, G7 provisional hands and finite commands. Check the first failed phase, base speed after settling, collision sources and elapsed budget. The development runner stops on failure and does not enforce the official inference budget. Keep debug images for visual review only. Omit the params option for pre-contact only.
+
+```bash
+./run.sh python /project/dev_tools/stage_runner.py \
+  --controller /project/participant/policy.py --seeds 47 --repeats 1 \
+  --params '{"contact_probe":true}' --steps 18000 --settle-steps 0 \
+  --output /output/experiments/continuous_47_v1 --log-every 40 \
+  --debug-views --debug-size 512 --save-success --save-failure
+```
+
+4. If time is tight, prioritize official evaluation over repeating the diagnostic. Test 48 next for transfer and 55 for the distinct stall. Stop on a shared failure. For contact, inspect which hand enters first, bunching, gripper interference and the actual score. If both sides pinch, compare G9a without widening against G9b using the same public views. Then try one side first with a small formation yaw about the better aligned hand, followed by recentering the other side. Reuse the split translation/rotation search, base hold, shared ramp and live articulated checks. This is a proposed experiment. Do not infer threading from forward travel. Only after a verified sleeve pass investigate coordinated lift/advance over the opposite shoulder, then head clearance, front orientation and release.
+
+### Submission gate
+
+Runtime needs Python stdlib and NumPy only. No checkpoint, network, simulator module import, extra Dockerfile or host calibration directory. SciPy is needed for a synthetic test and geometry rebuild, usd-core only for rebuilding. The package builder checks imports including lazy dependencies. Baseline has 29 root files, experimental has an extra empty build marker. Extract each to an **empty** participant directory in a separate prepared clean official clone so an old marker cannot enable contact. Do not overlay the development tree. Use the official image and randomized actor_rgbd. Example from that clone, after copying the chosen archive to output/candidate.zip and preparing assets per SETUP.md, with participant absent or empty:
+
+```bash
+python3 -m zipfile -e output/candidate.zip participant
+./run.sh python /scripts/evaluate_policy.py --policy /project/participant/policy.py \
+  --seeds 42 --seconds 900 --output /output/evaluation/submission_check_v1
+```
+
+Record commit, zip SHA-256, image, logs, raw points, success and timing. Three hidden seeds, last accepted submission, 900 s per episode including inference, 12 GB policy GPU guidance. No submission made. Confirm deadline and acceptance in Codabench. Lee chooses the variant and submits. The original development history follows.
+
+## Historical log
+
 **Snapshot:** 2026-12-13, early afternoon Central time, after reviewing dual tabletop navigation v4.
 **Active branch:** `dual-tabletop-pickup` (forked from main). Main preserves the earlier suspended-grasp strategy.
 **Team:** Lee (local simulation, manual manipulation, physical insight) and Brobot (implementation, analysis, diagnostics).
