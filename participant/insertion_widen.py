@@ -128,7 +128,8 @@ class InsertionWiden(FormationTurn):
                                     source_step=int(self.source_steps[j]),rgb=row.get("rgb"),**evidence))
                     if np.any(hit):
                         self.last_collision=dict(step=self.total,robot=i,component=name,horizon_s=dt,
-                            points_world_m=self.points[hit][:30].tolist(),sources=self.sources[hit][:30].tolist())
+                            points_world_m=self.points[hit][:30].tolist(),sources=self.sources[hit][:30].tolist(),
+                            observation_steps=self.source_steps[hit][:30].tolist())
                         return False
                     bb.append((name,lo,hi))
                 boxes.append(bb)

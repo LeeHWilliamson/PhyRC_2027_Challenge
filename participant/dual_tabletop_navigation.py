@@ -143,7 +143,10 @@ class DualTabletopNavigation:
                 xyz=(local-t[link][:3,3])@t[link][:3,:3]
                 hit=np.all((xyz>=lo-.01)&(xyz<=hi+.01),axis=1)
                 if np.any(hit):
-                    self.result["travel_raise_collision"]=dict(robot=i,component=name,points_world_m=p[hit][:20].tolist())
+                    self.result["travel_raise_collision"]=dict(
+                        robot=i,component=name,step=self.total,observation_step=self.observation_step,
+                        fraction=fraction,points_world_m=p[hit][:20].tolist(),
+                        points_base_m=local[hit][:20].tolist(),sources=self.grid.obstacle_sources[hit][:20].tolist())
                     return False
         return True
 

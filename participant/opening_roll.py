@@ -77,7 +77,8 @@ class OpeningRoll(FormationTurn):
                     if np.any(hit):
                         self.last_collision=dict(robot=i,component=name,step=self.total,
                             roll_deg=np.degrees(values).tolist(),points_world_m=self.points[hit][:30].tolist(),
-                            sources=self.sources[hit][:30].tolist())
+                            sources=self.sources[hit][:30].tolist(),
+                            observation_steps=self.source_steps[hit][:30].tolist())
                         return False
                     bb.append((name,lo,hi))
                 boxes.append(bb)

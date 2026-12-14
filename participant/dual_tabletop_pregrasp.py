@@ -161,7 +161,9 @@ class DualTabletopPregrasp:
                 hit=np.all((xyz>=lo-.01)&(xyz<=hi+.01),axis=1)
                 if np.any(hit):
                     self.last_sweep=dict(component=name,phase=self.phase,step=self.total,
-                                         points_world_m=p[hit][:30].tolist())
+                                         points_world_m=p[hit][:30].tolist(),robot=i,fraction=fraction,
+                                         observation_step=self.map_step,points_base_m=local[hit][:30].tolist(),
+                                         sources=self.grid.obstacle_sources[hit][:30].tolist())
                     return False
         return True
 

@@ -53,3 +53,39 @@ class Geometry(unittest.TestCase):
             for center in ([0,.5],[.2,.08],[0,-.3]):
                 with self.assertRaises(ValueError):
                     advance_plan(report,np.array(center))
+
+    def test_navigation_escape_and_corners(self):
+        from dual_tabletop_navigation import NavigationGrid
+        g = NavigationGrid([0,0],half=1.)
+        a,b = (10,10),(11,11)
+        g.blocked[a] = True
+        self.assertTrue(g.clear(a,b,escape=True))
+        for mask in (g.holder_exclusion,g.hits):
+            mask[a] = True
+            self.assertFalse(g.clear(a,b,escape=True))
+            self.assertFalse(g.search(g.world(a),[b]))
+            mask[a] = False
+        g.blocked[11,10] = True
+        self.assertFalse(g.clear(a,b,escape=True))
+
+    def test_raise_obstruction_provenance(self):
+        from policy import calibration, DualTabletopNavigation
+        from occupancy_nav import Grid
+        c = DualTabletopNavigation(calibration())
+        c.grid = Grid([0.,0.])
+        q = np.zeros((2,13))
+        poses = np.array([[1.,2.,0.,1.,0.,0.,0.],[3.,0.,0.,1.,0.,0.,0.]])
+        obs = dict(joint_position=q,base_pose_world=poses)
+        link,_,lo,hi = next(b for b in c.physical.boxes if b[1]=="lift_link")
+        q1 = q[0].copy()
+        q1[3] = .1*1.54*.05
+        t = c.physical.transforms(q1)[link]
+        local = t[:3,:3]@((lo+hi)/2) + t[:3,3]
+        c.grid.obstacle_points = np.array([local+poses[0,:3]])
+        c.grid.obstacle_sources = np.array([[4,11,22]])
+        c.observation_step = 7
+        self.assertFalse(c.travel_raise_clear(obs,0,.1))
+        evidence = c.result["travel_raise_collision"]
+        self.assertEqual(evidence["observation_step"],7)
+        self.assertEqual(evidence["sources"],[[4,11,22]])
+        np.testing.assert_allclose(evidence["points_base_m"],[local],atol=1e-8)

@@ -193,6 +193,7 @@ class BilateralLift:
                         if np.any(hit):
                             self.last_sweep=dict(step=self.total,phase=self.phase,robot=i,component=name,
                                 fraction=f,points_world_m=points[hit][:30].tolist(),
+                                observation_step=self.map_step,points_base_m=locals_[i][hit][:30].tolist(),
                                 sources=self.grid.obstacle_sources[hit][:30].tolist())
                             return False
                     corners=np.array([[x,y,z] for x in (lo[0],hi[0]) for y in (lo[1],hi[1]) for z in (lo[2],hi[2])])
