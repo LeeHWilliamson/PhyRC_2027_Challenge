@@ -118,10 +118,15 @@ class BilateralLift:
         return np.asarray(obs["controller_target"],float)[:,0]-self.ctl0[:,0]-(local[:,2]-self.local0[:,2])
 
     def valid(self,obs,m,local,e):
+        # Precise span convergence is meaningful only when XY is controlled.
+        # During leveling (and expansion-disabled hold), preserve the existing
+        # 25 mm individual XY tolerance and independent hard span guard.
+        strict_span=self.expansion>0 and self.phase in ("g4_expand","g4_hold","success")
+        span_error=abs(np.linalg.norm(m[1,:2]-m[0,:2])-np.linalg.norm(self.goals[1,:2]-self.goals[0,:2]))
         return (np.all(obs["gripper_close_command"]) and self.retained(e) and self.clear_cloth(e)
                 and np.max(abs(m[:,2]-self.goals[:,2]))<.015
                 and np.max(np.linalg.norm(m[:,:2]-self.goals[:,:2],axis=1))<.025
-                and abs(np.linalg.norm(m[1,:2]-m[0,:2])-np.linalg.norm(self.goals[1,:2]-self.goals[0,:2]))<.008
+                and (not strict_span or span_error<.008)
                 and abs(m[1,2]-m[0,2])<.02
                 and np.max(abs(self.pending(obs,local)))<.015
                 and np.max(np.linalg.norm(obs["base_twist_world"][:,:3],axis=1))<.025)
@@ -242,6 +247,8 @@ class BilateralLift:
                 self.goals[:,2]=np.minimum(self.level_z,self.goals[:,2]+.015/20.)
             if self.stable.update(np.max(abs(self.goals[:,2]-self.level_z))<1e-8 and self.valid(obs,m,local,e)):
                 self.result["leveled_evidence"]=e
+                self.result["leveled_span_m"]=float(np.linalg.norm(m[1,:2]-m[0,:2]))
+                self.result["leveled_height_difference_m"]=float(abs(m[1,2]-m[0,2]))
                 self.change("g4_expand" if self.expansion>0 else "g4_hold")
         elif self.phase=="g4_expand":
             if self.clearance_loss.update(not self.clear_cloth(e)):
