@@ -124,3 +124,15 @@ class TestSequence(unittest.TestCase):
         obs["gripper_close_command"][:] = True
         np.testing.assert_array_equal(p(obs),0)
         self.assertIn("open",p.events[-1]["reason"])
+
+    def test_invalid_pose_and_geometry_hold_stop_motion(self):
+        import json
+        np.testing.assert_array_equal(self.p(dict(base_pose_world=np.zeros((2,7)))),0)
+        self.assertEqual(self.p.outcome,"failure")
+        self.p.reset()
+        self.p.child = Stage({})
+        self.p.child.mask = Mock(runtime_hold=True)
+        self.p.child.result = dict(values=np.array([1,np.inf]),ok=np.bool_(False))
+        np.testing.assert_array_equal(self.p(self.obs),0)
+        self.assertIn("FK",self.p.events[-1]["reason"])
+        json.dumps(self.p.diagnostics(self.obs),allow_nan=False)

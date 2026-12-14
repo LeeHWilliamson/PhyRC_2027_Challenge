@@ -44,6 +44,19 @@ def calibration():
                 robot_mask_model_path=str(path), track_hands=True)
 
 
+def diagnostic_values(value):
+    """Stage runner writes strict JSON, including on a numerical fault."""
+    if isinstance(value, dict):
+        return {str(k): diagnostic_values(v) for k, v in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [diagnostic_values(v) for v in value]
+    if isinstance(value, (np.ndarray, np.generic)):
+        return diagnostic_values(value.tolist())
+    if isinstance(value, float) and not np.isfinite(value):
+        return None
+    return value
+
+
 class Sequence:
     def __init__(self, stages=STAGES):
         self.stages = stages
@@ -79,10 +92,18 @@ class Sequence:
         return np.zeros((2, 9), np.float32)
 
     def diagnostics(self, obs):
-        return dict(events=self.events, phase=self.phase, inference_s=self.inference,
-                    hands=self.params.get("hand_reference"),
-                    controller=getattr(self.child, "result", {}),
-                    collision=getattr(self.child, "last_collision", None))
+        child = self.child
+        details = dict(result=getattr(child, "result", {}))
+        for key in ("last_collision", "last_sweep", "partner_sweep_rejection", "milestones"):
+            if hasattr(child, key):
+                details[key] = getattr(child, key)
+        if isinstance(child, DualTabletopNavigation):
+            details["recent_route_events"] = child.history[-2:]
+        if isinstance(child, HumanApproach):
+            details["current_hands"] = child.hands.report()
+        return diagnostic_values(dict(events=self.events, phase=self.phase,
+            inference_s=self.inference, estimated_budget_s=self.inference+.05*self.ticks,
+            hands=self.params.get("hand_reference"), controller=details))
 
     def __call__(self, obs):
         # Zero velocity preserves the previous grip intent and queued setpoints.
@@ -101,6 +122,12 @@ class Sequence:
 
     def step(self, obs):
         neutral = np.zeros((2, 9), np.float32)
+        for key in ("base_pose_world", "grasp_pose_base"):
+            if key in obs:
+                poses = np.asarray(obs[key])
+                if (poses.shape != (2,7) or not np.isfinite(poses).all()
+                        or np.any(np.linalg.norm(poses[:,3:], axis=1)<1e-6)):
+                    return self.fail(f"invalid {key}")
         while True:
             name, factory, cap = self.stages[self.index]
             if self.child is None:
@@ -121,6 +148,13 @@ class Sequence:
                 a = np.asarray(child(obs), dtype=np.float32)
                 if child.phase == "failure":
                     return self.fail(child.result.get("reason", "controller stopped"))
+                # Navigation has its own bounded FK wait. Some legacy
+                # manipulation stages only log a broken wrist chain. Never
+                # forward their motion when the mask itself is unreliable.
+                for key in ("model", "mask"):
+                    model = getattr(child, key, None)
+                    if getattr(model, "runtime_hold", False) is True:
+                        return self.fail("grasp FK inconsistent with public pose")
                 if a.shape != (2, 9) or not np.isfinite(a).all() or np.any(abs(a) > 1):
                     return self.fail("invalid action")
                 self.actions += 1

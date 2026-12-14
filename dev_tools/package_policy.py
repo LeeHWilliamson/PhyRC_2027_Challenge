@@ -53,7 +53,7 @@ from alignment_planner import search
 for _ in range(2):
     p.reset()
     # Invalid reset posture should reject cleanly at the intended guard.
-    obs = dict(base_pose_world=np.zeros((2,7)),controller_target=np.zeros((2,9)),
+    obs = dict(base_pose_world=np.tile([0.,0.,0.,1.,0.,0.,0.],(2,1)),controller_target=np.zeros((2,9)),
                gripper_close_command=np.ones((2,1),bool))
     a = p(obs)
     assert p.events[-1]["reason"] == "Expected both grippers open", p.events
