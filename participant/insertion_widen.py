@@ -1,0 +1,210 @@
+"""G9b: bounded asymmetric hem alignment. Success means adjustment completed,
+not verified aperture or threading. Only public observations and static robot FK."""
+import numpy as np
+from controller import bounded_position
+from geometry import rotation_wxyz, yaw_from_pose, wrap_angle
+from formation_turn import FormationTurn, footprint
+from opening_roll import OpeningRoll
+from occupancy_nav import Grid
+from approach_mapping import ClearingObstacleMemory, shaded_fabric_mask
+from robot_mask_model import RobotMaskModel, ANCHORS
+from insertion_alignment import measure_alignment, rank_retractions
+
+class InsertionWiden(FormationTurn):
+    base_hold=OpeningRoll.base_hold
+    base_diagnostics=OpeningRoll.base_diagnostics
+    refresh=OpeningRoll.refresh
+
+    def __init__(self,params):
+        super().__init__(params)
+        self.cal=params
+        self.hands=params["hand_reference"]
+        self.rim_model=RobotMaskModel.load(params["robot_mask_model_path"],.025)
+
+    def reset(self):
+        super().reset()
+        self.memory=ClearingObstacleMemory()
+        self.yaw0=None
+        self.milestones=[]
+        self.reference=np.zeros(2)
+        self.target=np.zeros(2)
+        self.retry=0
+        self.best_deficit=None
+        self.previous_deficit=None
+
+    def initialize(self,obs):
+        m,_,c=self.measure(obs)
+        if min(c)<8 or not np.all(obs["gripper_close_command"]):
+            self.fail("Missing bilateral cloth evidence"); return
+        self.m0=m.copy()
+        self.center=m[:,:2].mean(0)
+        self.pose0=np.asarray(obs["base_pose_world"],float).copy()
+        self.yaw0=np.array([yaw_from_pose(p) for p in self.pose0])
+        self.q0=np.asarray(obs["joint_position"],float).copy()
+        self.ctl0=np.asarray(obs["controller_target"],float).copy()
+        self.gap0=np.asarray(obs["fingertip_origin_distance"],float).reshape(2)
+        self.ext0=self.q0[:,4:8].sum(1)
+        self.grid=Grid(self.center,res=.05,half=3.,local_height_aware=True)
+        self.grid.robot_geometry=self.mask
+        self.grid.fabric_mask_fn=shaded_fabric_mask
+        self.refresh(obs)
+        if self.mask.runtime_hold:
+            self.fail("Initial FK mismatch"); return
+        self.change("assess")
+
+    def tip_fk(self,q,poses):
+        out=[]
+        for i in (0,1):
+            fk=self.physical.transforms(q[i])
+            local=np.mean([fk[self.physical.anchors[k]][:3,3] for k in ANCHORS[1:]],axis=0)
+            out.append(rotation_wxyz(poses[i,3:])@local+poses[i,:3])
+        return np.asarray(out)
+
+    def guard(self,obs,settled=False):
+        m,_,c=self.measure(obs)
+        q=np.asarray(obs["joint_position"],float)
+        ctl=np.asarray(obs["controller_target"],float)
+        poses=np.asarray(obs["base_pose_world"],float)
+        gap=np.asarray(obs["fingertip_origin_distance"],float).reshape(2)
+        actual=self.ext0-q[:,4:8].sum(1)
+        expected=self.m0+self.tip_fk(q,poses)-self.tip_fk(self.q0,self.pose0)
+        checks=[
+            (not np.all(obs["gripper_close_command"]),"Grip intent lost"),
+            (min(c)<8 if settled else self.loss.update(min(c)<8),"Bilateral cloth evidence lost"),
+            (np.max(abs(gap-self.gap0))>.025,"Finger gap drift"),
+            (np.max(np.linalg.norm(poses[:,:3]-self.pose0[:,:3],axis=1))>.02,"Base displacement"),
+            (max(abs(wrap_angle(yaw_from_pose(poses[i])-self.yaw0[i])) for i in (0,1))>np.deg2rad(3),"Base yaw drift"),
+            (np.max(abs(ctl[:,[0,2,3,4,5]]-self.ctl0[:,[0,2,3,4,5]]))>.02,"Nonarm target drift"),
+            (np.max(np.linalg.norm(m-expected,axis=1))>.035,"Fingertip FK displacement residual"),
+            (np.any(actual<-.012) or np.any(actual>.072),"Retraction outside bounded range"),
+            (np.max(abs(ctl[:,1]-q[:,4:8].sum(1)))>.025,"Arm tracking lag")]
+        for bad,why in checks:
+            if bad: self.fail(why); return False
+        return True
+
+    def sweep(self,obs,a):
+        q0=np.asarray(obs["joint_position"],float)
+        poses=np.asarray(obs["base_pose_world"],float)
+        for dt in (0.,.075,.15):
+            q=q0.copy()
+            q[:,4:8]+=a[:,4,None]*1.21*dt/4
+            if np.any(q[:,4:8]<0): return False
+            future=dict(obs,joint_position=q,base_pose_world=poses.copy())
+            for i in (0,1):
+                p=poses[i]; d=a[i,2]*2.86*dt
+                future["base_pose_world"][i,:3]+=rotation_wxyz(p[3:])@np.r_[a[i,:2]*.616*dt,0.]
+                w,x,y,z=p[3:]; c,h=np.cos(d/2),np.sin(d/2)
+                future["base_pose_world"][i,3:]=[c*w-h*z,c*x-h*y,c*y+h*x,c*z+h*w]
+            boxes=[]
+            for i,row in enumerate(footprint(self.physical,future)):
+                bb=[]
+                for name,v in row:
+                    lo,hi=v.min(0),v.max(0)
+                    if name in ("base","column","head"):
+                        rad=.18 if name=="column" else .22
+                        c=v[:,:2].mean(0); lo[:2]=c-rad; hi[:2]=c+rad
+                    hit=np.all((self.points>=lo-.012)&(self.points<=hi+.012),axis=1)
+                    if np.any(hit):
+                        self.last_collision=dict(step=self.total,robot=i,component=name,horizon_s=dt,
+                            points_world_m=self.points[hit][:30].tolist(),sources=self.sources[hit][:30].tolist())
+                        return False
+                    bb.append((name,lo,hi))
+                boxes.append(bb)
+            for name,lo,hi in boxes[0]:
+                for other,l,h in boxes[1]:
+                    if np.all(hi+.005>=l) and np.all(h+.005>=lo):
+                        self.last_collision=dict(step=self.total,component=name,partner_component=other,horizon_s=dt)
+                        return False
+        return True
+
+    def assess(self,obs):
+        try:
+            report,_,_,_=measure_alignment(obs,self.cal,self.rim_model,self.hands)
+        except ValueError as e:
+            self.retry+=1
+            self.result["perception_retry_reason"]=str(e)
+            if self.retry>=5: self.fail("No reliable hem after bounded retries")
+            return
+        self.retry=0
+        actual=self.ext0-np.asarray(obs["joint_position"],float)[:,4:8].sum(1)
+        deficit=sum(s["outer_edge_shortfall_m"] for s in report["sides"])
+        self.milestones.append(dict(step=self.total,actual_retraction_m=actual.tolist(),
+            alignment=report,**self.base_diagnostics(obs)))
+        self.result["remaining_shortfall_m"]=float(deficit)
+        if deficit<=.005:
+            self.result["completion"]="visible hand-center coverage"
+            self.change("success"); return
+        if self.previous_deficit is not None and deficit>self.previous_deficit+.01:
+            self.result["completion"]="visible alignment worsened; no further stretching"
+            self.change("success"); return
+        self.previous_deficit=deficit
+        # Budget is absolute from stage start, not an extra 6 cm at each assessment.
+        remaining=np.maximum(0.,.06-np.maximum(actual,self.reference))
+        remaining[remaining<.003]=0.
+        candidates,ranked=rank_retractions(obs,self.physical,self.points,report,remaining)
+        self.milestones[-1]["ranked_candidates"]=ranked
+        if not ranked:
+            self.fail("No clear articulated retraction candidate"); return
+        best=ranked[0]
+        delta=np.asarray(best["retraction_m"],float)
+        self.milestones[-1]["selected"]=best
+        if max(delta)<.003:
+            self.result["completion"]="no beneficial bounded retraction"
+            self.change("success"); return
+        # Execute only the first proportional <=2 cm increment; reobserve.
+        step=delta*min(1.,.02/max(delta))
+        self.target=np.minimum(.06,np.maximum(self.reference,actual)+step)
+        self.change("retract")
+
+    def status(self,obs):
+        if self.phase=="init": self.initialize(obs)
+        if self.phase=="success": self.guard(obs,settled=True)
+        return self.phase if self.phase in ("success","failure") else "running"
+
+    def __call__(self,obs):
+        a=np.zeros((2,9),np.float32)
+        if self.status(obs)!="running": return a
+        self.total+=1; self.n+=1
+        if not self.guard(obs): return a
+        if self.total-self.last_map>=5: self.refresh(obs)
+        if self.mask.runtime_hold:
+            self.fail("Runtime FK mismatch"); return a
+        if self.phase=="assess" and (self.n==1 or self.n%10==0):
+            self.assess(obs)
+            if self.phase in ("success","failure"): return a
+        q=np.asarray(obs["joint_position"],float)
+        ctl=np.asarray(obs["controller_target"],float)
+        ext=q[:,4:8].sum(1)
+        actual=self.ext0-ext
+        if self.phase=="retract" and max(abs(actual-self.reference))<.006:
+            self.reference=np.minimum(self.target,self.reference+.001)
+        desired=self.ext0-self.reference
+        a[:,:3]=self.base_hold(obs)
+        for i in (0,1):
+            a[i,4]=bounded_position(desired[i]-ext[i],ctl[i,1]-ext[i],1.21,.04,4.)
+        if not self.sweep(obs,a):
+            self.refresh(obs)
+            if not self.sweep(obs,a):
+                self.fail("Observed obstruction in combined base/arm sweep"); return np.zeros_like(a)
+        ready=bool(max(abs(self.reference-self.target))<1e-7 and max(abs(actual-self.target))<.003
+                   and max(abs(ctl[:,1]-desired))<.002)
+        if self.phase=="retract" and self.stable.update(ready):
+            self.change("hold")
+        elif self.phase=="hold" and self.n>=15 and ready:
+            self.change("assess")
+        elif self.phase in ("retract","hold") and self.n>200:
+            self.fail("Retraction increment stalled"); return np.zeros_like(a)
+        return a
+
+    def diagnostics(self,obs):
+        out=dict(self.result,phase=self.phase,steps=self.total,transitions=self.history,
+            milestones=self.milestones,last_collision=self.last_collision,geometry_warning_frames=self.mask.warning_frames,
+            reference_retraction_m=self.reference.tolist(),target_retraction_m=self.target.tolist())
+        if self.m0 is not None:
+            m,_,c=self.measure(obs)
+            out.update(actual_retraction_m=(self.ext0-np.asarray(obs["joint_position"],float)[:,4:8].sum(1)).tolist(),
+                near_blue_points=c,span_m=float(np.linalg.norm(m[1,:2]-m[0,:2])),**self.base_diagnostics(obs))
+        return out
+
+def make_controller(params):
+    return InsertionWiden(params)
