@@ -6,7 +6,7 @@ import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"participant"))
 from occupancy_nav import Grid
-from formation_turn import corners, rotated_boxes, blocked_centers, reachable, simplify
+from formation_turn import corners, rotated_boxes, blocked_centers, reachable, simplify, transport_fabric_mask
 
 class FormationGeometryTests(unittest.TestCase):
     def setUp(self):
@@ -52,6 +52,37 @@ class FormationGeometryTests(unittest.TestCase):
     def test_simplification_preserves_turn(self):
         path=[(0,0),(1,0),(2,0),(3,1),(4,2),(4,3)]
         self.assertEqual(simplify(path),[(0,0),(2,0),(4,2),(4,3)])
+
+class FabricBoundaryTests(unittest.TestCase):
+    def test_bounded_expansion(self):
+        rgb=np.full((9,9,3),150,np.uint8); rgb[4,4]=[0,0,200]
+        d=np.ones((9,9)); valid=np.ones_like(d,bool)
+        m=transport_fabric_mask(rgb,d,valid)
+        self.assertTrue(m[4,6])
+        self.assertFalse(m[4,7])
+        self.assertFalse(m[6,6])
+
+    def test_depth_discontinuity_and_invalid(self):
+        rgb=np.full((9,9,3),150,np.uint8); rgb[4,4]=[200,190,20]
+        d=np.ones((9,9)); valid=np.ones_like(d,bool)
+        d[4,5]=1.08; d[5,4]=.92; d[3,4]=np.nan; valid[4,3]=False
+        m=transport_fabric_mask(rgb,d,valid)
+        self.assertFalse(m[4,5]); self.assertFalse(m[5,4])
+        self.assertFalse(m[3,4]); self.assertFalse(m[4,3])
+        self.assertTrue(m[3,3])
+
+    def test_no_chained_depth_drift(self):
+        rgb=np.full((5,7,3),150,np.uint8); rgb[2,2]=[0,0,200]
+        d=np.ones((5,7)); d[2,3]=1.02; d[2,4]=1.04
+        m=transport_fabric_mask(rgb,d,np.ones_like(d,bool))
+        self.assertTrue(m[2,3]); self.assertFalse(m[2,4])
+
+    def test_no_image_wraparound(self):
+        rgb=np.full((5,7,3),150,np.uint8); rgb[0,0]=[0,0,200]
+        d=np.ones((5,7))
+        m=transport_fabric_mask(rgb,d,np.ones_like(d,bool))
+        self.assertTrue(m[0,2]); self.assertFalse(m[0,-1])
+        self.assertFalse(m[-1,0])
 
 if __name__=="__main__":
     unittest.main()
