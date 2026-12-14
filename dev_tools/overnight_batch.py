@@ -78,6 +78,9 @@ def main():
     p.add_argument("--output",type=Path,required=True)
     p.add_argument("--hours",type=float,default=7.)
     p.add_argument("--dry-run",action="store_true")
+    p.add_argument("--through",choices=[s[0] for s in STAGES],default="alignment")
+    p.add_argument("--navigation-persistence",action="store_true")
+    p.add_argument("--wait-idle",action="store_true",help="Wait for existing project run to release runtime lock before starting budget")
     p.add_argument("--primary",nargs="+",type=int,default=list(PRIMARY))
     p.add_argument("--seeds",nargs="+",type=int,default=list(ALL))
     p.add_argument("--min-free-gb",type=float,default=10.)
@@ -99,11 +102,24 @@ def main():
     # Host dependencies for same-episode public hand localization.
     subprocess.run([sys.executable,"-c","import numpy; import PIL"],check=True)
     subprocess.run(["docker","info","--format","{{.ServerVersion}}"],check=True,timeout=20)
-    if project_containers(): p.error("Stop active PhyRC container first")
+    if args.wait_idle and not args.dry_run:
+        import fcntl
+        lock=ROOT/"cache/runtime.lock"
+        lock.parent.mkdir(exist_ok=True)
+        print("Waiting for existing project run to finish...",flush=True)
+        with lock.open("a") as f:
+            fcntl.flock(f,fcntl.LOCK_EX)
+        while project_containers(): time.sleep(5)
+    elif project_containers() and not (args.dry_run and args.wait_idle):
+        p.error("Stop active PhyRC container first")
+    stages=STAGES[:next(i+1 for i,s in enumerate(STAGES) if s[0]==args.through)]
+    if args.navigation_persistence:
+        params["navigation_persistence_enabled"]=True
+        stages=[(s[0],s[1],s[2],s[3],20) if s[0]=="nav" else s for s in stages]
     if not (ROOT/".runtime/PhyRC_Sim/Assets/Garment/Tops/Modelink/t_shirt_short.usd").is_file(): p.error("Prepared assets missing")
     secondary=[s for s in args.seeds if s not in args.primary]
     plan=dict(primary=args.primary,secondary=secondary,hours=args.hours,
-              stages=[dict(name=s[0],controller=s[1],steps=s[2],wall_minutes=s[3],snapshot_every=s[4]) for s in STAGES],
+              stages=[dict(name=s[0],controller=s[1],steps=s[2],wall_minutes=s[3],snapshot_every=s[4]) for s in stages],
               source_commit=subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip(),
               params=params)
     print(json.dumps(plan,indent=2),flush=True)
@@ -171,7 +187,7 @@ def main():
         arrivals={}
         for seed in args.primary:
             slot=None
-            for stage in STAGES:
+            for stage in stages:
                 if remaining()<=0: break
                 slot=stage_run("A",seed,stage,slot)
                 if slot is None: break
