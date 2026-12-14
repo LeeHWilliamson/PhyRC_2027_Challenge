@@ -10,7 +10,30 @@ from geometry import rotation_wxyz, yaw_from_pose, wrap_angle
 from occupancy_nav import Grid
 from robot_mask_model import RobotMaskModel
 from pickup_policy import cloud
+from perception import blue_mask, gold_mask
 from rotate_garment import rot
+
+def transport_fabric_mask(rgb,depth,valid,max_depth_delta=.025):
+    """Two-pixel boundary expansion anchored to confident fabric depth.
+
+    Compare every candidate directly with an original confident pixel, not
+    a previously expanded pixel: no chained depth drift or wraparound.
+    """
+    depth=np.asarray(depth,float)
+    valid=np.asarray(valid,bool)&np.isfinite(depth)&(depth>.08)&(depth<8.)
+    confident=blue_mask(rgb)|gold_mask(rgb)
+    seed=confident&valid
+    out=confident.copy()
+    h,w=depth.shape
+    for dv in range(-2,3):
+        for du in range(-2,3):
+            if not 0<du*du+dv*dv<=4: continue
+            dst=(slice(max(0,dv),min(h,h+dv)),slice(max(0,du),min(w,w+du)))
+            src=(slice(max(0,-dv),min(h,h-dv)),slice(max(0,-du),min(w,w-du)))
+            with np.errstate(invalid="ignore"):
+                compatible=abs(depth[dst]-depth[src])<=max_depth_delta
+            out[dst]|=valid[dst]&seed[src]&compatible
+    return out
 
 def corners(lo,hi):
     return np.array([[x,y,z] for x in (lo[0],hi[0]) for y in (lo[1],hi[1]) for z in (lo[2],hi[2])])
@@ -139,6 +162,9 @@ class FormationTurn:
             idx=len(points)-1-idx
             self.points=points[idx]; self.sources=sources[idx]; self.source_steps=steps[idx]
         self.last_map=self.total
+        self.result['fabric_boundary_sample_counts_by_camera']={str(k):v for k,v in self.grid.fabric_boundary_counts.items()}
+        if self.total==0:
+            self.result['initial_fabric_boundary_sample_counts_by_camera']=dict(self.result['fabric_boundary_sample_counts_by_camera'])
 
     def human_hint(self,obs):
         """Optional coarse skin-colour cluster from public head depth.
@@ -171,6 +197,7 @@ class FormationTurn:
         self.m0=m.copy()
         self.grid=Grid(self.center,res=.05,half=4.,local_height_aware=True)
         self.grid.robot_geometry=self.mask
+        self.grid.fabric_mask_fn=transport_fabric_mask
         self.refresh(obs)
         parts=footprint(self.physical,obs)
         rad=max(np.linalg.norm(v[:,:2]-self.center,axis=1).max() for row in parts for _,v in row)
