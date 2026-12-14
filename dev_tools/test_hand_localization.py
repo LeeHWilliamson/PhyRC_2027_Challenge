@@ -32,5 +32,45 @@ class HandTests(unittest.TestCase):
             colors=np.array([[200,180,170]]*10))
         self.assertEqual(propose_hands(r,[0,0,1],[0,1]),[])
 
+
+
+class OnlineTests(unittest.TestCase):
+    def scene(self):
+        # Two skin patches with non-skin arm support along +X.
+        points, colors = [], []
+        for side in (-.18, .18):
+            for x, n, color in [(.5, 10, [180,140,120]), (.4, 12, [30,30,30])]:
+                points.extend([[x,side,1+i*.001] for i in range(n)])
+                colors.extend([color]*n)
+        return dict(geometry_hold=False, points=np.array(points), colors=np.array(colors),
+                    sources=np.tile([3,0,0],(len(points),1)),
+                    candidates=[dict(orientation=dict(status="provisional",
+                        head_proxy_world_m=[0,0,1],forward_xy=[1,0]))])
+
+    def test_cached_head_and_unique_ticks(self):
+        from hand_localization import OnlineHands
+        tracker = OnlineHands()
+        r = self.scene()
+        tracker.observe(0,r)
+        r["candidates"] = []
+        tracker.observe(0,r)
+        tracker.observe(40,r)
+        tracker.observe(80,dict(r,geometry_hold=True))
+        self.assertEqual(tracker.report()["status"],"uncertain")
+        tracker.observe(120,r)
+        out = tracker.report()
+        self.assertEqual(out["status"],"provisional")
+        self.assertEqual(out["frame_count"],3)
+        np.testing.assert_allclose(out["hand_midpoint_world_m"],[.5,0,1.0045])
+        self.assertNotIn("indices",tracker.frames[0][0])
+
+    def test_no_anchor_on_ambiguity(self):
+        from hand_localization import OnlineHands
+        tracker = OnlineHands()
+        r = self.scene()
+        r["candidates"] *= 2
+        tracker.observe(0,r)
+        self.assertEqual(tracker.report()["frame_count"],0)
+
 if __name__=="__main__":
     unittest.main()

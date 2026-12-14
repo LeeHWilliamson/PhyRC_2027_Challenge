@@ -12,6 +12,7 @@ from robot_mask_model import RobotMaskModel
 from formation_turn import (FormationTurn, footprint, blocked_centers,
                             reachable, simplify, transport_fabric_mask)
 from human_localization import localize
+from hand_localization import OnlineHands
 from pickup_policy import cloud
 from approach_mapping import shaded_fabric_mask, ClearingObstacleMemory
 
@@ -71,6 +72,7 @@ def observation_route(grid, blocked, seen, center, head, forward, keepout, stand
 class HumanApproach(FormationTurn):
     def __init__(self,params):
         super().__init__(params)
+        self.track_hands = params.get("track_hands", False)
         self.human_model=RobotMaskModel.load(params["robot_mask_model_path"],.025)
         self.standoff=float(params.get("approach_standoff_m",1.15))
         if not 1.0<=self.standoff<=1.6: raise ValueError("Expected approach standoff 1.0..1.6 m")
@@ -78,11 +80,14 @@ class HumanApproach(FormationTurn):
     def reset(self):
         super().reset()
         self.memory=ClearingObstacleMemory()
+        self.hands = OnlineHands()
         self.head=None; self.forward=None; self.keepout=None
         self.localization_history=[]; self.last_localization=-100
 
     def estimate(self,obs):
         r=localize(obs,self.matrix,self.hfov,self.human_model)
+        if self.track_hands and self.total % 40 == 0:
+            self.hands.observe(self.total, r)
         candidates=[{k:v for k,v in x.items() if not k.endswith("_indices")} for x in r["candidates"]]
         self.localization_history.append(dict(step=self.total,candidates=candidates,
                                               geometry_hold=r["geometry_hold"]))

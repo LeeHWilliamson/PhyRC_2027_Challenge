@@ -70,3 +70,40 @@ def fuse_proposals(frames):
         if .12<span<.65 and abs(b[2]-a[2])<.15:
             report["status"]="provisional"
     return report
+
+
+class OnlineHands:
+    """Reuse G7's sparse localization passes. Retain proposals, never RGB-D."""
+
+    def __init__(self):
+        self.head = self.forward = None
+        self.frames = {}
+
+    def observe(self, tick, result):
+        if tick in self.frames or result["geometry_hold"]:
+            return
+        if self.head is None:
+            if len(result["candidates"]) != 1:
+                return
+            o = result["candidates"][0]["orientation"]
+            if o["status"] != "provisional":
+                return
+            h = np.asarray(o["head_proxy_world_m"], float)
+            f = np.asarray(o["forward_xy"], float)
+            if (h.shape != (3,) or f.shape != (2,) or
+                    not np.isfinite(np.r_[h, f]).all() or np.linalg.norm(f) < 1e-6):
+                return
+            self.head, self.forward = h.copy(), f / np.linalg.norm(f)
+        # Face occlusion is common near the person. Use the initial world
+        # reference throughout. G7 independently rejects conflicting poses.
+        proposals = propose_hands(result, self.head, self.forward)
+        self.frames[tick] = [{k: v for k, v in p.items() if k != "indices"}
+                             for p in proposals]
+
+    def report(self):
+        result = fuse_proposals(self.frames.items())
+        result["frame_count"] = len(self.frames)
+        if self.head is not None:
+            result.update(head_proxy_world_m=self.head.tolist(),
+                          forward_xy=self.forward.tolist())
+        return result
