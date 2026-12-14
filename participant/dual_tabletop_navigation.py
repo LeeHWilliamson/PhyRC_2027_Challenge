@@ -8,7 +8,7 @@ import numpy as np
 from occupancy_nav import Grid
 from hem_perception import estimate_hem
 from geometry import rotation_wxyz, yaw_from_pose, wrap_angle
-from controller import Stable
+from controller import Stable, bounded_position
 from navigation_telemetry import NavigationTelemetry
 from robot_mask_model import RobotMaskModel, RobotMaskValidationError
 
@@ -50,6 +50,10 @@ class DualTabletopNavigation:
         if not model_path:
             raise ValueError("Dynamic robot masking requires robot_mask_model_path; run dev_tools/export_robot_mask_model.py")
         self.robot_geometry=RobotMaskModel.load(model_path,params.get("robot_mask_padding_m",.025))
+        self.raise_enabled=bool(params.get("navigation_raise_enabled",True))
+        self.travel_low=float(params.get("navigation_lowest_protrusion_m",.72))
+        if not .65<=self.travel_low<=.90: raise ValueError("Invalid travel height")
+        self.physical=RobotMaskModel.load(model_path,0.)
         self.reset()
 
     def reset(self):
@@ -94,7 +98,49 @@ class DualTabletopNavigation:
         except RobotMaskValidationError as exc:
             self.fail(str(exc)); return
         self.last_yaw=yaw_from_pose(self.initial[0])
-        self.change("scan")
+        if self.raise_enabled:
+            lows=self.travel_bounds(obs)
+            if any(x is None for x in lows):
+                self.fail("No protruding moving geometry"); return
+            self.raise_reference=np.asarray(obs["grasp_pose_base"],float)[:,2].copy()
+            self.result["travel_initial_low_m"]=lows
+            self.change("raise_travel")
+        else:
+            self.change("scan")
+
+    def travel_bounds(self,obs):
+        # Conservative lowest world Z of moving boxes exceeding planner radius.
+        lows=[]
+        for i,pose in enumerate(obs["base_pose_world"]):
+            t=self.physical.transforms(obs["joint_position"][i])
+            r=rotation_wxyz(pose[3:])
+            z=[]
+            for link,name,lo,hi in self.physical.boxes:
+                v=np.array([[x,y,z] for x in (lo[0],hi[0]) for y in (lo[1],hi[1]) for z in (lo[2],hi[2])])
+                v=v@t[link][:3,:3].T+t[link][:3,3]
+                if np.max(np.linalg.norm(v[:,:2],axis=1))>self.clearance:
+                    z.append(float((v@r.T+pose[:3])[:,2].min()))
+            lows.append(min(z) if z else None)
+        return lows
+
+    def travel_raise_clear(self,obs,i,command):
+        p=self.grid.obstacle_points
+        if not len(p): return True
+        pose=obs["base_pose_world"][i]
+        local=(p-pose[:3])@rotation_wxyz(pose[3:])
+        q=np.asarray(obs["joint_position"][i],float)
+        now=self.physical.transforms(q)
+        for fraction in (.5,1.):
+            future=q.copy(); future[3]+=fraction*command*1.54*.10
+            t=self.physical.transforms(future)
+            for link,name,lo,hi in self.physical.boxes:
+                if np.allclose(now[link],t[link],atol=1e-7): continue
+                xyz=(local-t[link][:3,3])@t[link][:3,:3]
+                hit=np.all((xyz>=lo-.01)&(xyz<=hi+.01),axis=1)
+                if np.any(hit):
+                    self.result["travel_raise_collision"]=dict(robot=i,component=name,points_world_m=p[hit][:20].tolist())
+                    return False
+        return True
 
     def observe_grid(self,obs,reset=False):
         # Grid.observe accumulates hits by default. Capture only this frame,
@@ -327,12 +373,16 @@ class DualTabletopNavigation:
         elif np.linalg.norm(p[0,:2]-p[1,:2])<.43: self.fail("Robot separation guard")
         elif np.max(abs(p[:,2]-self.initial[:,2]))>.025: self.fail("Base elevation guard")
         elif any(rotation_wxyz(q[3:])[2,2]<.995 for q in p): self.fail("Base tilt guard")
-        elif np.max(abs(obs["controller_target"][:,:5]-self.ctl[:,:5]))>.025:
+        elif np.max(abs(obs["controller_target"][:,1:5]-self.ctl[:,1:5]))>.025 or (
+                self.phase!="raise_travel" and np.max(abs(obs["controller_target"][:,0]-self.ctl[:,0]))>.025):
             self.fail("Unexpected manipulation target change")
         return self.phase!="failure"
 
     def status(self,obs):
         if self.phase=="init": self.initialize(obs)
+        if self.phase=="success" and self.raise_enabled and any(
+                x is None or x<self.travel_low-.025 for x in self.travel_bounds(obs)):
+            self.fail("Travel clearance lost during settling")
         if self.phase=="success" and not all(self.arrived(obs,i) for i in (0,1)):
             self.fail("Arrival lost during settling")
         return self.phase if self.phase in ("success","failure") else "running"
@@ -381,7 +431,37 @@ class DualTabletopNavigation:
                 self.observe(obs)
         self.n+=1
         p=obs["base_pose_world"]
-        if self.phase=="scan":
+        if self.raise_enabled and self.phase!="raise_travel" and self.n%10==1:
+            lows=self.travel_bounds(obs)
+            self.result["travel_low_m"]=lows
+            if any(x is None or x<self.travel_low-.025 for x in lows):
+                self.fail("Raised travel clearance lost"); return a
+        if self.phase=="raise_travel":
+            if np.max(np.linalg.norm(p[:,:2]-self.initial[:,:2],axis=1))>.02:
+                self.fail("Base drift during travel lift"); return a
+            lows=self.travel_bounds(obs)
+            if any(x is None for x in lows):
+                self.fail("Missing travel geometry"); return a
+            ctl=np.asarray(obs["controller_target"],float)[:,0]
+            moved=np.asarray(obs["grasp_pose_base"],float)[:,2]-self.raise_reference
+            pending=ctl-self.ctl[:,0]-moved
+            self.result["travel_low_m"]=lows
+            if self.n%5==1: self.observe_grid(obs)
+            for i in (0,1):
+                self.hold(obs,a,i)
+                a[i,3]=max(0.,bounded_position(self.travel_low-lows[i],pending[i],1.54,.10,4.))
+                if a[i,3]>0 and not self.travel_raise_clear(obs,i,a[i,3]):
+                    self.fail("Observed obstacle in travel lift sweep"); return np.zeros_like(a)
+            if self.stable.update(min(lows)>=self.travel_low-.012 and np.max(abs(pending))<.012):
+                self.ctl=np.asarray(obs["controller_target"],float).copy()
+                self.park=p.copy()
+                self.last_yaw=yaw_from_pose(p[0])
+                self.result["travel_raise_steps"]=self.n
+                self.result["travel_achieved_lift_target"]=self.ctl[:,0].tolist()
+                self.change("scan"); a[:]=0
+            elif self.n>350:
+                self.fail("Travel lift did not converge"); a[:]=0
+        elif self.phase=="scan":
             i=self.scan_robot; self.hold(obs,a,1-i)
             yaw=yaw_from_pose(p[i])
             self.scan_angle+=abs(wrap_angle(yaw-self.last_yaw)); self.last_yaw=yaw
