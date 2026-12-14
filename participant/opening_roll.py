@@ -160,10 +160,10 @@ class OpeningRoll(FormationTurn):
             if not self.sweep(obs,[q,q+a[:,7]*5.5*.075,q+a[:,7]*5.5*.15]):
                 self.fail("Observed obstruction in live wrist sweep"); return np.zeros_like(a)
         stable=abs(self.reference-target)<1e-8 and max(abs(actual-target))<np.deg2rad(2) and max(abs(np.asarray(obs["joint_velocity"])[:,10]))<.05
-        if self.stable.update(stable):
-            self.record_milestone(obs,15*self.index)
+        if self.phase.startswith("roll_") and self.stable.update(stable):
             self.change("hold_%03d"%(15*self.index))
-        if self.phase.startswith("hold_") and self.n>=30:
+        if self.phase.startswith("hold_") and self.n>=30 and stable:
+            self.record_milestone(obs,15*self.index)
             if self.index*15>=self.limit:
                 self.change("success"); return np.zeros_like(a)
             self.index+=1; self.change("roll_%03d"%(15*self.index))
