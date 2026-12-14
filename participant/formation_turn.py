@@ -33,7 +33,12 @@ def rotated_boxes(parts,center,theta):
     for i,row in enumerate(parts):
         for name,v in row:
             w=v.copy(); w[:,:2]=(v[:,:2]-center)@r.T
-            yield i,name,w.min(axis=0),w.max(axis=0)
+            if name in ("base","column","head"):
+                radius=.18 if name=="column" else .22
+                c=w[:,:2].mean(axis=0)
+                yield i,name,np.r_[c-radius,w[:,2].min()],np.r_[c+radius,w[:,2].max()]
+            else:
+                yield i,name,w.min(axis=0),w.max(axis=0)
 
 def blocked_centers(grid,points,parts,center,theta,margin):
     """Rasterize forbidden formation centers using height-stratified rectangles.
@@ -101,6 +106,7 @@ class FormationTurn:
         self.theta=0.; self.offset=np.zeros(2); self.leg=0; self.progress=0.
         self.points=np.empty((0,3)); self.sources=np.empty((0,3),int)
         self.source_steps=np.empty(0,int)
+        self.plan_blocked=None; self.turn_masks=[]
 
     def change(self,phase):
         self.phase=phase; self.n=0; self.stable=Stable(10)
@@ -154,7 +160,7 @@ class FormationTurn:
         m,local,counts=self.measure(obs)
         if not np.all(obs["gripper_close_command"]) or min(counts)<8:
             self.fail("Expected retained bilateral grasp"); return
-        self.m0=m.copy(); self.center=m[:,:2].mean(axis=0)
+        self.center=m[:,:2].mean(axis=0)
         self.span=float(np.linalg.norm(m[1,:2]-m[0,:2]))
         self.pose0=np.asarray(obs["base_pose_world"],float).copy()
         self.yaw0=np.array([yaw_from_pose(x) for x in self.pose0])
@@ -162,6 +168,7 @@ class FormationTurn:
         self.gap0=np.asarray(obs["fingertip_origin_distance"],float).reshape(2)
         if self.span<.18 or abs(m[1,2]-m[0,2])>.035:
             self.fail("Expected separated, leveled grasp"); return
+        self.m0=m.copy()
         self.grid=Grid(self.center,res=.05,half=4.,local_height_aware=True)
         self.grid.robot_geometry=self.mask
         self.refresh(obs)
@@ -243,14 +250,17 @@ class FormationTurn:
             world=[[],[]]
             for i,row in enumerate(parts):
                 shift=(rotation_wxyz(poses[i,3:])@np.r_[a[i,:2]*.616*.15*f,0.])
-                # Public angular rate is verified against backend default below.
-                yaw=a[i,2]*1.5*.15*f
+                # Backend public BASE_ANGULAR_RATE default: 2.86 rad/s.
+                yaw=a[i,2]*2.86*.15*f
                 for name,v in row:
                     w=v.copy()
                     w[:,:2]=(v[:,:2]-poses[i,:2])@rot(yaw).T+poses[i,:2]+shift[:2]
                     if name not in ("base","column","head"):
                         w[:,2]+=a[i,3]*1.54*.15*f
                     lo=w.min(axis=0); hi=w.max(axis=0)
+                    if name in ("base","column","head"):
+                        radius=.18 if name=="column" else .22
+                        c=w[:,:2].mean(axis=0); lo[:2]=c-radius; hi[:2]=c+radius
                     hit=np.all((points>=lo-margin)&(points<=hi+margin),axis=1)
                     if np.any(hit):
                         self.last_collision=dict(step=self.total,robot=i,component=name,fraction=f,
@@ -350,6 +360,35 @@ class FormationTurn:
         if not self.record_collision(obs,a):
             self.fail("Observed obstruction in live formation sweep"); return np.zeros_like(a)
         return a
+
+    def save_debug_map(self,obs,path):
+        if self.plan_blocked is None: return
+        g=self.grid
+        im=np.full((g.n,g.n,3),[44,44,44],np.uint8)
+        im[g.seen]=[90,90,90]
+        im[self.plan_blocked]=[160,55,55]
+        if len(self.turn_masks)==2:
+            feasible=~self.plan_blocked & (~self.turn_masks[0]|~self.turn_masks[1])
+            im[feasible]=[35,100,75]
+        def mark(x,color,r=1):
+            u,v=g.cell(x)
+            im[max(0,u-r):min(g.n,u+r+1),max(0,v-r):min(g.n,v+r+1)]=color
+        mark(self.center,[255,255,255],2)
+        if hasattr(self,"waypoints"):
+            prev=self.center
+            for d in self.waypoints:
+                end=self.center+d
+                for xy in np.linspace(prev,end,max(2,int(np.linalg.norm(end-prev)/.02)+1)):
+                    mark(xy,[80,200,255],0)
+                prev=end
+            mark(self.turn_center,[255,220,30],3)
+        if self.result.get("human_hint_world_xy") is not None:
+            mark(self.result["human_hint_world_xy"],[255,120,220],2)
+        mark(np.mean(self.measure(obs)[0][:,:2],axis=0),[255,255,255],1)
+        image=np.ascontiguousarray(im.transpose(1,0,2)[::-1])
+        with open(path,"wb") as f:
+            f.write(("P6\n%d %d\n255\n"%(g.n,g.n)).encode())
+            f.write(image.tobytes())
 
     def diagnostics(self,obs):
         out=dict(self.result,phase=self.phase,steps=self.total,transitions=self.history,
