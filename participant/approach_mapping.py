@@ -26,7 +26,7 @@ def shaded_fabric_mask(rgb,depth,valid):
             dst=(slice(max(0,dv),min(h,h+dv)),slice(max(0,du),min(w,w+du)))
             src=(slice(max(0,-dv),min(h,h-dv)),slice(max(0,-du),min(w,w-du)))
             with np.errstate(invalid="ignore"):
-                add=dark[dst]&~reached[dst]&old[src]&(abs(z[dst]-z[src])<=.018)&(abs(z[dst]-previous[src])<=.04)
+                add=dark[dst]&~reached[dst]&old[src]&(abs(z[dst]-z[src])<=.035)&(abs(z[dst]-previous[src])<=.06)
             reached[dst]|=add
             anchor[dst][add]=previous[src][add]
         if np.array_equal(old,reached): break
