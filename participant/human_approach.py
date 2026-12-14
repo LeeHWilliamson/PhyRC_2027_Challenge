@@ -14,6 +14,37 @@ from formation_turn import (FormationTurn, footprint, blocked_centers,
 from human_localization import localize
 from pickup_policy import cloud
 
+def grasp_anchored_cloud(points, midpoints, link_radius=.045):
+    """Keep blue depth points connected in 3D to either measured grasp.
+
+    Exact Euclidean neighbor tests inside adjacent spatial hash buckets.
+    Both grasp neighborhoods must retain evidence. Disconnected blue objects
+    are not garment extent; occluded fabric can still be missing.
+    """
+    p=np.asarray(points,float).reshape(-1,3)
+    m=np.asarray(midpoints,float).reshape(2,3)
+    p=p[np.isfinite(p).all(axis=1)]
+    near=[(np.linalg.norm(p[:,:2]-x[:2],axis=1)<.12)&
+          (abs(p[:,2]-x[2])<.10) for x in m]
+    seeds=np.flatnonzero(near[0]|near[1])
+    keys=np.floor(p/link_radius).astype(int)
+    buckets={}
+    for i,k in enumerate(keys): buckets.setdefault(tuple(k),[]).append(i)
+    keep=np.zeros(len(p),bool); keep[seeds]=True
+    queue=list(seeds)
+    while queue:
+        i=queue.pop()
+        k=keys[i]
+        for dx in (-1,0,1):
+            for dy in (-1,0,1):
+                for dz in (-1,0,1):
+                    ids=buckets.get((k[0]+dx,k[1]+dy,k[2]+dz),[])
+                    if not ids: continue
+                    ids=np.asarray(ids,int); ids=ids[~keep[ids]]
+                    ids=ids[np.sum((p[ids]-p[i])**2,axis=1)<=link_radius**2]
+                    keep[ids]=True; queue.extend(ids.tolist())
+    return p[keep],[int((keep&n).sum()) for n in near]
+
 def observation_route(grid, blocked, seen, center, head, forward, keepout, standoff, radius):
     """Select a reachable front observation cell, never cross the cloth keepout."""
     xy=grid.origin+np.moveaxis(np.indices(blocked.shape),0,-1)*grid.res
@@ -84,7 +115,14 @@ class HumanApproach(FormationTurn):
         # This observation stage preserves orientation even when imperfectly
         # transverse; no threading or assumption of correct shirt facing.
         blue=np.concatenate([cloud(obs,i,self.matrix) for i in (0,1)])
-        cloth_radius=float(np.max(np.linalg.norm(blue[:,:2]-self.center,axis=1))) if len(blue) else 0.
+        raw_radius=float(np.max(np.linalg.norm(blue[:,:2]-self.center,axis=1))) if len(blue) else None
+        cloth,retained=grasp_anchored_cloud(blue,m)
+        self.result.update(raw_cloth_radius_m=raw_radius,raw_blue_points=len(blue),
+            retained_cloth_points=len(cloth),rejected_blue_points=len(blue)-len(cloth),
+            retained_near_grippers=retained,cloth_link_radius_m=.045)
+        if min(retained)<8 or len(cloth)<100:
+            self.fail("Insufficient grasp-connected garment observations"); return
+        cloth_radius=float(np.max(np.linalg.norm(cloth[:,:2]-self.center,axis=1)))
         # Provisional observation-only buffer, not a human dimension obtained
         # from simulator internals. Include observed cloth radius + 70 cm.
         self.keepout=.70+max(.25,cloth_radius)
