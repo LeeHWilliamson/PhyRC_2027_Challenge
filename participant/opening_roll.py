@@ -1,9 +1,9 @@
-"""G9a: rotate wrists toward human, no base/extension/lift motion.
+"""G9a: rotate wrists toward human with base pose stabilization.
 Wrist motion is not proof of aperture rotation. Public observations only.
 """
 import numpy as np
 from controller import Stable, bounded_position
-from geometry import rotation_wxyz, wrap_angle
+from geometry import rotation_wxyz, wrap_angle, yaw_from_pose
 from formation_turn import FormationTurn, footprint
 from occupancy_nav import Grid
 from approach_mapping import ClearingObstacleMemory, shaded_fabric_mask
@@ -33,8 +33,12 @@ class OpeningRoll(FormationTurn):
         super().__init__(params)
         self.hand_report=params["hand_reference"]
         self.rim_model=RobotMaskModel.load(params["robot_mask_model_path"],.025)
-        self.limit=float(params.get("opening_roll_deg",90.))
-        if self.limit not in (15.,30.,45.,60.,75.,90.): raise ValueError("Use 15 degree increments up to 90")
+        self.request=params.get("opening_roll_deg","max")
+        self.roll_limits=np.asarray(params["wrist_roll_limits_deg"],float)
+        if self.roll_limits.shape!=(2,) or not np.isfinite(self.roll_limits).all() or self.roll_limits[0]>=self.roll_limits[1]:
+            raise ValueError("Expected published wrist roll lower/upper limits in degrees")
+        self.roll_limits=np.deg2rad(self.roll_limits)
+        self.limit=0.
     def reset(self):
         super().reset()
         self.memory=ClearingObstacleMemory()
@@ -44,11 +48,20 @@ class OpeningRoll(FormationTurn):
         super().refresh(obs)
         self.memory.contradict(obs,self.matrix,self.hfov,self.total,self.grid.obstacle_points)
         self.points,self.sources,self.source_steps,self.persistent,self.memory_rows=self.memory.arrays()
-    def sweep(self,obs,rolls,margin=.012):
+    def sweep(self,obs,rolls,margin=.012,base_action=None):
         # Measured base pose, exact static articulated FK at sampled roll angles.
         q=np.asarray(obs["joint_position"],float)
-        for values in rolls:
+        poses=np.asarray(obs["base_pose_world"],float)
+        for j,values in enumerate(rolls):
             future=dict(obs); future["joint_position"]=q.copy()
+            if base_action is not None:
+                dt=.15*j/max(1,len(rolls)-1)
+                future["base_pose_world"]=poses.copy()
+                for i in (0,1):
+                    p=poses[i]; d=base_action[i,2]*2.86*dt
+                    future["base_pose_world"][i,:3]+=rotation_wxyz(p[3:])@np.r_[base_action[i,:2]*.616*dt,0.]
+                    w,x,y,z=p[3:]; c,h=np.cos(d/2),np.sin(d/2)
+                    future["base_pose_world"][i,3:]=[c*w-h*z,c*x-h*y,c*y+h*x,c*z+h*w]
             future["joint_position"][:,10]=values
             parts=footprint(self.physical,future)
             boxes=[]
@@ -88,6 +101,17 @@ class OpeningRoll(FormationTurn):
         toward/=max(np.linalg.norm(toward),1e-12)
         try: self.signs,axes=roll_directions(self.physical,obs,toward)
         except ValueError as e: self.fail(str(e)); return
+        self.yaw0=np.array([yaw_from_pose(p) for p in self.pose0])
+        # Use the shared available roll, leaving a small tracking margin at the limit.
+        available=np.where(self.signs>0,self.roll_limits[1]-self.q0[:,10],self.q0[:,10]-self.roll_limits[0])
+        if np.any(available<0): self.fail("Measured roll outside supplied static limits"); return
+        cap=float(np.degrees(min(available)))-2.
+        self.limit=cap if self.request=="max" else min(float(self.request),cap)
+        if not np.isfinite(self.limit) or self.limit<3.: self.fail("Insufficient available wrist roll"); return
+        self.targets=list(np.arange(15.,self.limit,15.))+[self.limit]
+        samples=np.linspace(0,self.limit,int(np.ceil(self.limit/3))+1)
+        self.result.update(roll_limit_deg=self.limit,available_roll_deg=np.degrees(available).tolist(),
+            wrist_roll_limits_deg=np.degrees(self.roll_limits).tolist(),milestone_targets_deg=[float(x) for x in self.targets])
         self.result.update(roll_signs=self.signs.tolist(),positive_roll_axes_world=axes,
             toward_human_world=toward.tolist(),initial_roll_deg=np.degrees(self.q0[:,10]).tolist())
         self.grid=Grid(self.center,res=.05,half=3.,local_height_aware=True)
@@ -97,7 +121,7 @@ class OpeningRoll(FormationTurn):
         # Preflight the complete planned arc, including roll-induced tip drift.
         anchor=[self.physical.anchors[a] for a in ANCHORS[1:]]
         predicted=[]
-        for angle in np.arange(0,self.limit+1,3):
+        for angle in samples:
             tips=[]
             for i in (0,1):
                 q=self.q0[i].copy(); q[10]+=self.signs[i]*np.deg2rad(angle)
@@ -109,16 +133,30 @@ class OpeningRoll(FormationTurn):
         self.result["predicted_geometry"]=predicted
         if max(max(x["tip_drift_m"]) for x in predicted)>.035:
             self.fail("Predicted fingertip drift exceeds fixed-base experiment bound"); return
-        if not self.sweep(obs,[self.q0[:,10]+self.signs*np.deg2rad(x) for x in np.arange(0,self.limit+1,3)],.02):
+        if not self.sweep(obs,[self.q0[:,10]+self.signs*np.deg2rad(x) for x in samples],.02):
             self.fail("Observed obstruction in preflight wrist arc"); return
         self.record_milestone(obs,0)
-        self.change("roll_015")
+        self.change("roll_%03d"%round(self.targets[0]))
+    def base_diagnostics(self,obs):
+        p=np.asarray(obs["base_pose_world"],float)
+        d=p[:,:3]-self.pose0[:,:3]
+        yaw=np.array([wrap_angle(yaw_from_pose(p[i])-self.yaw0[i]) for i in (0,1)])
+        return dict(base_displacement_world_m=d.tolist(),base_displacement_m=np.linalg.norm(d,axis=1).tolist(),
+            base_yaw_drift_deg=np.degrees(yaw).tolist(),base_separation_m=float(np.linalg.norm(p[1,:2]-p[0,:2])))
+    def base_hold(self,obs):
+        p=np.asarray(obs["base_pose_world"],float)
+        a=np.zeros((2,3),np.float32)
+        for i in (0,1):
+            e=rotation_wxyz(p[i,3:]).T@np.r_[self.pose0[i,:2]-p[i,:2],0.]
+            a[i,:2]=np.clip(3.5*e[:2],-.04,.04)
+            a[i,2]=np.clip(1.2*wrap_angle(self.yaw0[i]-yaw_from_pose(p[i])),-.025,.025)
+        return a
     def record_milestone(self,obs,angle):
         rim,_=inspect_opening(obs,self.matrix,self.hfov,self.rim_model)
         m,_,c=self.measure(obs)
         self.milestones.append(dict(angle_deg=angle,step=self.total,
             measured_roll_change_deg=np.degrees(wrap_angle(np.asarray(obs["joint_position"])[:,10]-self.q0[:,10])).tolist(),
-            tip_drift_m=np.linalg.norm(m-self.m0,axis=1).tolist(),near_blue_points=c,rim=rim))
+            tip_drift_m=np.linalg.norm(m-self.m0,axis=1).tolist(),near_blue_points=c,rim=rim,**self.base_diagnostics(obs)))
     def guard_roll(self,obs,settled=False):
         m,_,c=self.measure(obs); ctl=np.asarray(obs["controller_target"],float)
         pose=np.asarray(obs["base_pose_world"],float)
@@ -131,6 +169,7 @@ class OpeningRoll(FormationTurn):
             (abs(np.linalg.norm(m[1,:2]-m[0,:2])-self.span)>.025,"Span drift"),
             (np.max(abs(gap-self.gap0))>.025,"Finger gap drift"),
             (np.max(np.linalg.norm(pose[:,:3]-self.pose0[:,:3],axis=1))>.02,"Base displacement"),
+            (max(abs(wrap_angle(yaw_from_pose(pose[i])-self.yaw0[i])) for i in (0,1))>np.deg2rad(3),"Base yaw drift"),
             (np.max(abs(ctl[:,0:4]-self.ctl0[:,0:4]))>.02,"Nonroll target drift"),
             (np.max(abs(wrap_angle(ctl[:,4]-q[:,10])))>np.deg2rad(15),"Roll tracking lag")]
         for bad,reason in checks:
@@ -149,16 +188,17 @@ class OpeningRoll(FormationTurn):
         if self.mask.runtime_hold: self.fail("Runtime FK mismatch"); return a
         q=np.asarray(obs["joint_position"],float)[:,10]
         ctl=np.asarray(obs["controller_target"],float)[:,4]
-        target=np.deg2rad(15*self.index)
+        target=np.deg2rad(self.targets[self.index-1])
         actual=self.signs*wrap_angle(q-self.q0[:,10])
         if max(abs(actual-self.reference))<np.deg2rad(3):
             self.reference=min(target,self.reference+np.deg2rad(.4))
         desired=self.q0[:,10]+self.signs*self.reference
+        a[:,:3]=self.base_hold(obs)
         for i in (0,1):
             a[i,7]=bounded_position(wrap_angle(desired[i]-q[i]),wrap_angle(ctl[i]-q[i]),5.5,.07,4.)
-        if not self.sweep(obs,[q, q+a[:,7]*5.5*.075,q+a[:,7]*5.5*.15]):
+        if not self.sweep(obs,[q, q+a[:,7]*5.5*.075,q+a[:,7]*5.5*.15],base_action=a):
             self.refresh(obs)
-            if not self.sweep(obs,[q,q+a[:,7]*5.5*.075,q+a[:,7]*5.5*.15]):
+            if not self.sweep(obs,[q,q+a[:,7]*5.5*.075,q+a[:,7]*5.5*.15],base_action=a):
                 self.fail("Observed obstruction in live wrist sweep"); return np.zeros_like(a)
         self.roll_window.append(actual.copy())
         self.roll_window=self.roll_window[-10:]
@@ -176,12 +216,12 @@ class OpeningRoll(FormationTurn):
             window_samples=len(self.roll_window),reference_ready=reference_ready,
             position_ready=position_ready,window_ready=window_ready)
         if self.phase.startswith("roll_") and self.stable.update(stable):
-            self.change("hold_%03d"%(15*self.index))
+            self.change("hold_%03d"%round(self.targets[self.index-1]))
         if self.phase.startswith("hold_") and self.n>=30 and stable:
-            self.record_milestone(obs,15*self.index)
-            if self.index*15>=self.limit:
+            self.record_milestone(obs,float(self.targets[self.index-1]))
+            if self.index>=len(self.targets):
                 self.change("success"); return np.zeros_like(a)
-            self.index+=1; self.roll_window=[]; self.change("roll_%03d"%(15*self.index))
+            self.index+=1; self.roll_window=[]; self.change("roll_%03d"%round(self.targets[self.index-1]))
         # While holding, avoid repeatedly resetting the phase/milestone.
         if self.n>400: self.fail("Roll increment stalled"); return np.zeros_like(a)
         return a
@@ -195,6 +235,7 @@ class OpeningRoll(FormationTurn):
             m,_,c=self.measure(obs)
             out.update(near_blue_points=c,tip_drift_m=np.linalg.norm(m-self.m0,axis=1).tolist(),
                 span_m=float(np.linalg.norm(m[1,:2]-m[0,:2])))
+            if hasattr(self,'yaw0'): out.update(self.base_diagnostics(obs))
         return out
 
 def make_controller(params):
