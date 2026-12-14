@@ -22,6 +22,8 @@ class Grid:
         self.unsupported_samples=0
         self.wrist_filtered=0
         self.robot_geometry=None
+        self.fabric_mask_fn=None
+        self.fabric_boundary_counts={}
 
     def cell(self,p):
         return tuple(np.rint((np.asarray(p)-self.origin)/self.res).astype(int))
@@ -103,7 +105,10 @@ class Grid:
             eye=r@matrix[:3,3]+pose[:3]
             p=(p@matrix[:3,:3].T+matrix[:3,3])@r.T+pose[:3]
             # Exclude observations of own robot and garment (the grasp target).
-            fabric=(blue_mask(rgb)|gold_mask(rgb))[v,u]
+            confident=blue_mask(rgb)|gold_mask(rgb)
+            expanded=confident if self.fabric_mask_fn is None else self.fabric_mask_fn(rgb,z,valid)
+            self.fabric_boundary_counts[k]=int(np.count_nonzero((expanded & ~confident)[v,u]))
+            fabric=expanded[v,u]
             robot=self.robot_mask(p,obs,prepared)
             if self.local_height_aware and self.robot_geometry is None:
                 wrist=np.zeros(len(p),bool)
