@@ -26,3 +26,15 @@ def yaw_from_pose(pose):
 
 def wrap_angle(a):
     return (a+np.pi)%(2*np.pi)-np.pi
+
+
+def inside_box(points, lo, hi):
+    """Inclusive AABB membership without allocating two (N,3) temporaries."""
+    x, y, z = points.T
+    return ((x >= lo[0]) & (x <= hi[0]) & (y >= lo[1]) & (y <= hi[1])
+            & (z >= lo[2]) & (z <= hi[2]))
+
+
+def rot(a):
+    c, s = np.cos(a), np.sin(a)
+    return np.array([[c, -s], [s, c]])

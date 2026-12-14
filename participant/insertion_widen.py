@@ -2,7 +2,7 @@
 not verified aperture or threading. Only public observations and static robot FK."""
 import numpy as np
 from controller import bounded_position
-from geometry import rotation_wxyz, yaw_from_pose, wrap_angle
+from geometry import inside_box, rotation_wxyz, yaw_from_pose, wrap_angle
 from formation_turn import FormationTurn, footprint
 from opening_roll import OpeningRoll
 from occupancy_nav import Grid
@@ -110,7 +110,7 @@ class InsertionWiden(FormationTurn):
                     if name in ("base","column","head"):
                         rad=.18 if name=="column" else .22
                         c=v[:,:2].mean(0); lo[:2]=c-rad; hi[:2]=c+rad
-                    hit=np.all((self.points>=lo-.012)&(self.points<=hi+.012),axis=1)
+                    hit=inside_box(self.points,lo-.012,hi+.012)
                     if name in FINGERS and np.any(hit):
                         if contact is None:
                             contact=GarmentContact(obs,self.matrix,self.hfov)

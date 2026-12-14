@@ -6,12 +6,12 @@ not certified free. Requested rotation is a development task, not shirt percepti
 import heapq
 import numpy as np
 from controller import Stable, bounded_position
-from geometry import rotation_wxyz, yaw_from_pose, wrap_angle
+from geometry import inside_box, rotation_wxyz, yaw_from_pose, wrap_angle
 from occupancy_nav import Grid
 from robot_mask_model import RobotMaskModel
 from pickup_policy import cloud
 from perception import blue_mask, gold_mask
-from rotate_garment import rot
+from geometry import rot
 
 def transport_fabric_mask(rgb,depth,valid,max_depth_delta=.025):
     """Two-pixel boundary expansion anchored to confident fabric depth.
@@ -135,10 +135,12 @@ class ObstacleMemory:
             elif step>row["last"]:
                 row["count"]+=1
                 row["last"]=step
-                moved=(np.linalg.norm(pose[:2]-row["pose"][:2])>=.08 or
-                    abs(wrap_angle(yaw_from_pose(pose)-yaw_from_pose(row["pose"])))>=np.deg2rad(8))
-                if not row["persistent"] and row["count"]>=self.min_views and step-row["first"]>=self.confirm_span and moved:
-                    row["persistent"]=True; self.promoted+=1
+                if (not row["persistent"] and row["count"]>=self.min_views
+                        and step-row["first"]>=self.confirm_span):
+                    moved=(np.linalg.norm(pose[:2]-row["pose"][:2])>=.08 or
+                        abs(wrap_angle(yaw_from_pose(pose)-yaw_from_pose(row["pose"])))>=np.deg2rad(8))
+                    if moved:
+                        row["persistent"]=True; self.promoted+=1
             row.update(point=points[j].copy(),source=source.copy(),
                 rgb=None if rgb is None else rgb[source[0],source[2],source[1],:3].tolist())
 
@@ -325,7 +327,7 @@ class FormationTurn:
                     if name in ("base","column","head"):
                         radius=.18 if name=="column" else .22
                         c=w[:,:2].mean(axis=0); lo[:2]=c-radius; hi[:2]=c+radius
-                    hit=np.all((points>=lo-margin)&(points<=hi+margin),axis=1)
+                    hit=inside_box(points,lo-margin,hi+margin)
                     if np.any(hit):
                         self.last_collision=dict(step=self.total,robot=i,component=name,fraction=f,
                             point_count=int(hit.sum()),points_world_m=points[hit][:50].tolist(),

@@ -1,7 +1,7 @@
 """Public-observation-only G8 configuration search. No execution commands."""
 import numpy as np
 from geometry import rotation_wxyz, yaw_from_pose
-from rotate_garment import rot
+from geometry import rot
 from formation_turn import corners
 from robot_mask_model import ANCHORS
 

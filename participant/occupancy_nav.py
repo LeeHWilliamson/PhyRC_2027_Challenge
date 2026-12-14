@@ -142,14 +142,7 @@ class Grid:
             self.hits.fill(False)
             p=np.concatenate(clouds,axis=0) if clouds else np.empty((0,3),float)
             vox=np.floor(p/.05).astype(int)
-            counts={}
-            for q in vox:
-                k=tuple(q); counts[k]=counts.get(k,0)+1
-            support={}
-            for k in counts:
-                support[k]=sum(counts.get((k[0]+x,k[1]+y,k[2]+z),0)
-                               for x in (-1,0,1) for y in (-1,0,1) for z in (-1,0,1))
-            keep=np.array([support[tuple(q)]>=3 for q in vox],dtype=bool)
+            keep=supported_voxels(vox)
             self.unsupported_samples=int((~keep).sum())
             self.obstacle_points=p[keep]
             origins=np.concatenate(provenance,axis=0) if provenance else np.empty((0,3),dtype=np.int32)
@@ -246,3 +239,19 @@ class Grid:
             # Smooth only across observed-free cells; keep short steps.
             paths[g]=(cost,[self.world(c) for c in path])
         return paths
+
+def supported_voxels(vox):
+    """At least three samples in a 3x3x3 neighborhood, including duplicates."""
+    if not len(vox):
+        return np.zeros(0, bool)
+    # Pack bounded grid coordinates, keeping a guard cell on either side
+    # so a neighbor offset can never wrap around an axis.
+    size = np.ptp(vox, axis=0) + 3
+    strides = np.array([size[1]*size[2], size[2], 1])
+    keys = (vox - vox.min(axis=0) + 1) @ strides
+    cells, inverse, counts = np.unique(keys, return_inverse=True, return_counts=True)
+    offsets = (np.indices((3,3,3)).reshape(3,-1).T - 1) @ strides
+    neighbors = cells[:,None] + offsets
+    idx = np.searchsorted(cells, neighbors).clip(max=len(cells)-1)
+    support = np.where(cells[idx] == neighbors, counts[idx], 0).sum(axis=1)
+    return support[inverse.reshape(-1)] >= 3

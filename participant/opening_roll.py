@@ -3,7 +3,7 @@ Wrist motion is not proof of aperture rotation. Public observations only.
 """
 import numpy as np
 from controller import Stable, bounded_position
-from geometry import rotation_wxyz, wrap_angle, yaw_from_pose
+from geometry import inside_box, rotation_wxyz, wrap_angle, yaw_from_pose
 from formation_turn import FormationTurn, footprint
 from occupancy_nav import Grid
 from approach_mapping import ClearingObstacleMemory, shaded_fabric_mask
@@ -73,7 +73,7 @@ class OpeningRoll(FormationTurn):
                     if name in ("base","column","head"):
                         rad=.18 if name=="column" else .22
                         c=v[:,:2].mean(0); lo[:2]=c-rad; hi[:2]=c+rad
-                    hit=np.all((self.points>=lo-margin)&(self.points<=hi+margin),axis=1)
+                    hit=inside_box(self.points,lo-margin,hi+margin)
                     if np.any(hit):
                         self.last_collision=dict(robot=i,component=name,step=self.total,
                             roll_deg=np.degrees(values).tolist(),points_world_m=self.points[hit][:30].tolist(),

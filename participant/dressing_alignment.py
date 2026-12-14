@@ -12,7 +12,7 @@ from formation_turn import FormationTurn, footprint, rotated_boxes
 from approach_mapping import ClearingObstacleMemory, shaded_fabric_mask
 from garment_opening import inspect_opening
 from robot_mask_model import RobotMaskModel
-from rotate_garment import rot
+from geometry import rot
 
 def alignment_target(rim, hands, head, center, clearance=.22):
     h=np.asarray(hands,float); center=np.asarray(center,float)
