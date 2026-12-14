@@ -84,24 +84,19 @@ class DressingAlignment(FormationTurn):
         self.grid=Grid(self.center,res=.05,half=3.,local_height_aware=True)
         self.grid.robot_geometry=self.mask; self.grid.fabric_mask_fn=shaded_fabric_mask
         self.refresh(obs)
-        # Sample rotate-in-place, then lift, then straight translation.
-        # Conservative AABB envelope of observed robot geometry, not fabric.
-        parts=footprint(self.physical,obs)
-        configs=[(t,np.zeros(2),0.) for t in np.linspace(0,theta, max(2,int(abs(theta)/np.deg2rad(1))+2))]
-        configs += [(theta,np.zeros(2),z) for z in np.linspace(0,self.target_dz,max(2,int(abs(self.target_dz)/.01)+2))]
-        configs += [(theta,t*self.target_offset,self.target_dz) for t in np.linspace(0,1,max(2,int(np.linalg.norm(self.target_offset)/.01)+2))]
-        for k,(angle,delta,dz) in enumerate(configs):
-            for i,name,lo,hi in rotated_boxes(parts,self.center,angle):
-                shift=np.r_[self.center+delta,0.]
-                if name not in ("base","column","head"): shift[2]=dz
-                hit=np.all((self.points>=lo+shift-.025)&(self.points<=hi+shift+.025),axis=1)
-                if np.any(hit):
-                    self.result["planning_obstruction"]=dict(sample=k,robot=i,component=name,
-                        points_world_m=self.points[hit][:20].tolist(),sources=self.sources[hit][:20].tolist())
-                    self.fail("Observed obstacle intersects planned alignment"); return
-        self.turn_center=target[:2]; self.waypoints=[self.target_offset.copy()]
+        # Search only executable fixed-extension configurations.
+        from alignment_planner import search
+        rows,feasible=search(obs,self.physical,self.points,theta,target,self.target_dz,
+                             extension_values=(0.,))
+        self.result["fixed_plan_candidates"]=[{k:v for k,v in row.items() if k!="path"} for row in rows]
+        if not feasible:
+            self.fail("No feasible fixed-extension alignment sequence"); return
+        best=min(feasible,key=lambda r:(round(r["score"],6),abs(r["fraction"]-.5)))
+        self.fraction=float(best["fraction"])
+        self.result["selected_plan"]={k:v for k,v in best.items() if k!="path"}
+        self.turn_center=target[:2]; self.waypoints=[self.fraction*self.target_offset,self.target_offset.copy()]
         self.leg_start=np.zeros(2)
-        self.change("g8_rotate")
+        self.change("g8_pretranslate" if self.fraction>0 else "g8_rotate")
 
     def goals(self):
         g=super().goals(); g[:,2]+=self.dz; return g
@@ -129,8 +124,14 @@ class DressingAlignment(FormationTurn):
         if self.total-self.last_map>=5: self.refresh(obs)
         poses=np.asarray(obs["base_pose_world"],float)
         ctl=np.asarray(obs["controller_target"],float)
-        advance=np.max(np.linalg.norm(m-self.goals(),axis=1))<.018 and min(c)>=8
-        if self.phase=="g8_rotate":
+        advance=self.blocked_since is None and np.max(np.linalg.norm(m-self.goals(),axis=1))<.018 and min(c)>=8 and max(abs(wrap_angle(self.yaw0[i]+self.theta-yaw_from_pose(poses[i]))) for i in (0,1))<np.deg2rad(4)
+        if self.phase=="g8_pretranslate":
+            length=np.linalg.norm(self.target_offset)*self.fraction
+            if advance: self.progress=min(length,self.progress+self.speed/20)
+            self.offset=self.target_offset*self.progress/max(np.linalg.norm(self.target_offset),1e-9)
+            if self.stable.update(self.progress>=length-1e-8 and self.valid(obs,m,c)):
+                self.change("g8_rotate")
+        elif self.phase=="g8_rotate":
             if advance: self.theta=float(np.clip(self.target_theta,self.theta-self.omega/20,self.theta+self.omega/20))
             if self.stable.update(abs(self.theta-self.target_theta)<1e-8 and self.valid(obs,m,c)): self.change("g8_lift")
         elif self.phase=="g8_lift":
