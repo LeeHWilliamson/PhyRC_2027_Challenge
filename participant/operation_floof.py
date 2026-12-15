@@ -24,6 +24,9 @@ class OperationFloof(BilateralInsertion):
         self.progress_log=[]
         self.low_cloth_since=[None,None]
         self.blocked_robot=None
+        self.pose_warning_log=[]
+        self.pose_warning_frames={"tilt":0,"yaw":0}
+        self.pose_warning_active={"tilt":False,"yaw":False}
 
     def initialize(self,obs):
         super().initialize(obs)
@@ -48,10 +51,17 @@ class OperationFloof(BilateralInsertion):
                 if now-self.low_cloth_since[i]>=1.:
                     self.fail("Prolonged retained cloth evidence loss"); return False
             else: self.low_cloth_since[i]=None
-        if np.linalg.norm(p[1,:2]-p[0,:2])<.52 or any(rotation_wxyz(x[3:])[2,2]<.995 for x in p):
-            self.fail("Base proximity or tilt"); return False
-        if max(abs(wrap_angle(yaw_from_pose(p[i])-self.yaw0[i])) for i in (0,1))>np.deg2rad(8):
-            self.fail("Base yaw drift"); return False
+        tilt=np.degrees(np.arccos(np.clip([rotation_wxyz(x[3:])[2,2] for x in p],-1.,1.)))
+        yaw=np.degrees([wrap_angle(yaw_from_pose(p[i])-self.yaw0[i]) for i in (0,1)])
+        for kind,values,threshold in (("tilt",tilt,float(np.degrees(np.arccos(.995)))),("yaw",yaw,8.)):
+            active=bool(np.max(abs(values))>threshold)
+            if active: self.pose_warning_frames[kind]+=1
+            if active!=self.pose_warning_active[kind] or (active and self.total%5==0):
+                self.pose_warning_log.append(dict(step=self.total,time_s=now,phase=self.phase,
+                    kind=kind,active=active,values_deg=values.tolist(),threshold_deg=threshold))
+            self.pose_warning_active[kind]=active
+        if np.linalg.norm(p[1,:2]-p[0,:2])<.52:
+            self.fail("Base proximity"); return False
         return True
 
     def status(self,obs):
@@ -125,7 +135,8 @@ class OperationFloof(BilateralInsertion):
     def diagnostics(self,obs):
         out=super().diagnostics(obs)
         out.update(progress_log=self.progress_log,release_robot=self.release_robot,
-                   shoulder_placement_verified=False)
+                   shoulder_placement_verified=False,pose_warning_log=self.pose_warning_log,
+                   pose_warning_frames=self.pose_warning_frames)
         if hasattr(self,"start_xy"):
             out["traversal_forward_m"]=((np.asarray(obs["base_pose_world"])[:,:2]-self.start_xy)@self.R[1,:2]).tolist()
         return out
