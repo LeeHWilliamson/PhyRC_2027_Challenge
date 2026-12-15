@@ -41,7 +41,9 @@ class InsertionWiden(FormationTurn):
 
     def initialize(self,obs):
         m,_,c=self.measure(obs)
-        if min(c)<8 or not np.all(obs["gripper_close_command"]):
+        if min(c)<8 and getattr(self,"best_effort_dressing",False):
+            self.result["initial_low_cloth_evidence"]=list(map(int,c))
+        if (min(c)<8 and not getattr(self,"best_effort_dressing",False)) or not np.all(obs["gripper_close_command"]):
             self.fail("Missing bilateral cloth evidence"); return
         self.m0=m.copy()
         self.center=m[:,:2].mean(0)
