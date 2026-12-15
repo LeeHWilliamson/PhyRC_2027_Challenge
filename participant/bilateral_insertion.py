@@ -193,7 +193,7 @@ class BilateralInsertion(InsertionWiden):
             a=self.base_commands(obs,self.base_goal,.08)
         elif self.phase=="base_settle":
             a=self.base_commands(obs,self.base_goal,.04)
-            if self.n>=15: self.start_roll(obs); return a
+            if self.n>=15: self.start_roll(obs); return np.zeros_like(a)
         elif self.phase in ("roll_sample","roll_restore"):
             a=self.base_commands(obs,self.base_goal,.04)
             for i in (0,1):
@@ -244,11 +244,10 @@ class BilateralInsertion(InsertionWiden):
                 self.change("height_settle"); return np.zeros_like(a)
         elif self.phase=="height_settle":
             a=self.base_commands(obs,self.base_goal,.04)
-            if self.n>=15:
-                if max(abs(ctl[:,0]-q[:,3]))>.012 or max(abs(ctl[:,4]-q[:,10]))>np.deg2rad(5):
-                    if self.n<60: return a
-                    self.warn("Residual joint tracking lag before advance")
-                self.start_advance(obs); return a
+            lag=(max(abs(ctl[:,0]-q[:,3]))>.012 or max(abs(ctl[:,4]-q[:,10]))>np.deg2rad(5))
+            if self.n>=15 and (not lag or self.n>=60):
+                if lag: self.warn("Residual joint tracking lag before advance")
+                self.start_advance(obs); return np.zeros_like(a)
         elif self.phase=="advance":
             direction=self.R[1,:2]
             if max(abs(q[:,3]-self.advance_joint_reference[:,0]))>.035 or max(abs(q[:,10]-self.advance_joint_reference[:,1]))>np.deg2rad(12):
