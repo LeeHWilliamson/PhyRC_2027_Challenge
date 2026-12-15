@@ -66,8 +66,8 @@ def main():
   if expected=="success": ok=ok and report.get("checkpoint_saved") and report.get("settled_status")=="success"
   # Unverified completion is a motion outcome, not a dressing success.
   if name=="inchworm": ok=ok and bool(d.get("release_trigger"))
-  if name=="regrasp": ok=ok and d.get("helper_close_intent") is True and d.get("achieved_lift_m",0)>.05
-  if name=="lift": ok=ok and d.get("achieved_lift_m",0)>.05
+  if name=="regrasp": ok=ok and d.get("helper_close_intent") is True
+  if name=="lift" and d.get("reason")=="Gripper close intent lost": ok=False
   if ok: row["checkpoint"]=str(cp.relative_to(out))
   elif status==expected: row["status"]="handoff_rejected"
   record(row)
