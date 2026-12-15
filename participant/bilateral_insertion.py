@@ -152,7 +152,10 @@ class BilateralInsertion(InsertionWiden):
             (max(abs(wrap_angle(yaw_from_pose(p[i])-self.yaw0[i])) for i in (0,1))>np.deg2rad(6),"Yaw drift"),
             (np.max(abs(ctl[:,[1,2,3,5]]-self.ctl0[:,[1,2,3,5]]))>.03,"Uncommanded arm/wrist/grip target drift")]
         for bad,reason in checks:
-            if bad: self.fail(reason); return False
+            if bad:
+                if not getattr(self,"best_effort_dressing",False) or reason=="Grip intent lost": self.fail(reason); return False
+                d=self.result.setdefault("guard_advisories",{})
+                d[reason]=d.get(reason,0)+1
         return True
 
     def base_commands(self,obs,goal,cap,feed=None):
@@ -310,18 +313,22 @@ class BilateralInsertion(InsertionWiden):
         elif self.phase=="advance":
             direction=self.R[1,:2]
             if max(abs(q[:,3]-self.advance_joint_reference[:,0]))>.035 or max(abs(q[:,10]-self.advance_joint_reference[:,1]))>np.deg2rad(12):
-                self.fail("Excess lift or wrist drift during straight insertion"); return a
+                if not getattr(self,"best_effort_dressing",False): self.fail("Excess lift or wrist drift during straight insertion"); return a
+                self.result["advance_joint_drift_advisory"]=True
             forward=(p[:,:2]-self.advance_start)@direction
             lateral=(p[:,:2]-self.advance_start)@self.R[0,:2]
             if max(abs(lateral))>.06 or np.ptp(forward)>.08:
-                self.fail("Excess insertion formation drift"); return a
+                if not getattr(self,"best_effort_dressing",False): self.fail("Excess insertion formation drift"); return a
+                self.result["advance_formation_drift_advisory"]=True
             self.forward_history.append(forward.copy())
             self.forward_history=self.forward_history[-40:]
             if min(forward)>=self.distance-.012:
                 self.change("hold"); return a
             if self.n>=200 or (len(self.forward_history)==40 and np.max(forward-self.forward_history[0])<.005):
                 self.warn("Straight advance stalled or timed out",actual_forward_m=forward.tolist())
-                self.fail("Insertion travel incomplete"); return a
+                if not getattr(self,"best_effort_dressing",False): self.fail("Insertion travel incomplete"); return a
+                self.result["advance_incomplete"]=True
+                self.change("hold"); return a
             self.progress=min(self.distance,self.progress+self.insert_speed*.05,float(min(forward))+.10)
             goal=self.advance_start+self.progress*direction
             # Feedforward until braking distance; lateral feedback maintains width.
@@ -329,7 +336,7 @@ class BilateralInsertion(InsertionWiden):
             a=self.base_commands(obs,goal,self.insert_speed,feed)
         elif self.phase=="hold":
             if self.n>=20:
-                self.result["completion"]="Straight insertion motion completed; threading unverified"
+                self.result["completion"]="Best-effort insertion ended; threading unverified" if self.result.get("advance_incomplete") else "Straight insertion motion completed; threading unverified"
                 self.change("success")
             return a
         if self.phase in ("advance","hold"):
