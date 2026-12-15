@@ -104,6 +104,19 @@ def trial(env, module, params, args, folder, index):
         controller = module.make_controller(dict(params))
         if hasattr(controller, "reset"):
             controller.reset()
+        milestones = getattr(args, "save_milestones", False)
+        resume = getattr(args, "resume_milestone", False)
+        if milestones or resume:
+            from policy import Sequence
+            from stage_checkpoints import MILESTONES, read_handoff, restore, save_handoff
+            if not isinstance(controller, (Sequence, getattr(module, "Sequence", Sequence))):
+                raise ValueError("Milestones require an integrated Sequence controller")
+            report["checkpoints"] = []
+            if resume:
+                state = read_handoff(args.slot)
+                restore(controller, state)
+                report.update(resumed_after=state["stage"], seed=state["seed"],
+                              original_commit=state["source_commit"])
         debug_folder = folder / "debug_views"
         if args.debug_views:
             from debug_views import DebugViews
@@ -137,6 +150,8 @@ def trial(env, module, params, args, folder, index):
             while True:
                 if snapshot_every and steps % snapshot_every == 0:
                     np.savez_compressed(observation_folder / f"{steps:06d}.npz", **obs)
+                if steps == 20 and getattr(args, "measure_loop", False):
+                    report["loop_start_s"] = time.time()
                 status = controller.status(obs)
                 if status not in ("running", "success", "failure", "unverified"):
                     raise ValueError(f"Unknown controller status {status!r}")
@@ -158,7 +173,16 @@ def trial(env, module, params, args, folder, index):
                 if steps >= args.steps:
                     report["status"] = "timeout"
                     break
+                if milestones:
+                    before = len(controller.events)
                 action = np.asarray(controller(obs), dtype=np.float32)
+                if milestones:
+                    for event in controller.events[before:]:
+                        if event["event"] == "settled" and event["stage"] in MILESTONES:
+                            info = save_handoff(controller, event, folder,
+                                lambda dest, key: save_slot(env, dest, key), report)
+                            report["checkpoints"].append(info)
+                            write_json(folder / "report.json", report)
                 # Capture the very observation used to decide a transition,
                 # before env.step advances the physics or debug cameras.
                 if args.contact_diagnostics:
@@ -182,6 +206,8 @@ def trial(env, module, params, args, folder, index):
                 if terminated or truncated:
                     report["status"] = "environment_ended"
                     break
+            if "loop_start_s" in report:
+                report["loop_end_s"] = time.time()
             report["steps"] = steps
             report["elapsed_sim_s"] = float(obs["simulation_time_s"]) - initial_t
         finally:
@@ -242,7 +268,15 @@ def main():
     p.add_argument("--debug-views", action="store_true", help="Human-only external camera PNGs at phase transitions and endpoints")
     p.add_argument("--debug-robot", type=int, choices=(0,1), default=None, help="Override automatic camera tracking robot selection")
     p.add_argument("--debug-size", type=int, choices=(256,512,768), default=512)
+    p.add_argument("--save-milestones", action="store_true", help="Save settled sequence stages with public policy memory")
+    p.add_argument("--resume-milestone", action="store_true", help="Continue integrated sequence from --slot and matching state.json")
+    p.add_argument("--measure-loop", action="store_true", help="Record benchmark interval after 20 warmup actions")
     args = p.parse_args()
+    if args.resume_milestone:
+        if args.slot is None:
+            p.error("--resume-milestone requires --slot")
+        from stage_checkpoints import read_handoff
+        read_handoff(args.slot)
     if min(args.steps, args.repeats, args.log_every) < 1 or args.settle_steps < 0 or args.snapshot_every < 0:
         p.error("Positive steps, repeats and log-every required; settle-steps >= 0")
     if args.slot is not None:
