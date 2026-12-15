@@ -56,7 +56,9 @@ class RearCollarFootprint(RearCollarNavigation):
         # Rasterize forbidden base-center rectangles for each height slice.
         maps=[]
         local=[(name,(v-p[i,:3])@rotation_wxyz(p[i,3:])) for name,v in parts[i]]
-        for theta in angles:
+        # Also rasterize halfway orientations to reject rotation edges whose
+        # endpoints are clear but intermediate footprint is obstructed.
+        for theta in np.r_[angles,angles+np.pi/16]:
             c,s=np.cos(theta),np.sin(theta)
             rot=np.array([[c,-s,0],[s,c,0],[0,0,1.]])
             diff=np.zeros((g.n+1,g.n+1),np.int32)
@@ -120,7 +122,7 @@ class RearCollarFootprint(RearCollarNavigation):
                 v=(x+dx,y+dy,(k+dk)%16)
                 if not g.inside(v[:2]) or maps[v[2],v[0],v[1]]: continue
                 if dx and dy and (maps[k,x+dx,y] or maps[k,x,y+dy]): continue
-                if dk and maps[k,x,y]: continue
+                if dk and (maps[k,x,y] or maps[16+(k if dk>0 else (k-1)%16),x,y]): continue
                 # Reject exact edges recently blocked in execution, keyed by
                 # world cell and quantized absolute orientation.
                 edge=self.edge_key(g.world(u[:2]),g.world(v[:2]),angles[k],angles[v[2]])
