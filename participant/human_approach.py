@@ -47,7 +47,8 @@ def grasp_anchored_cloud(points, midpoints, link_radius=.045):
                     keep[ids]=True; queue.extend(ids.tolist())
     return p[keep],[int((keep&n).sum()) for n in near]
 
-def observation_route(grid, blocked, seen, center, head, forward, keepout, standoff, radius):
+def observation_route(grid, blocked, seen, center, head, forward, keepout, standoff, radius,
+                      *, fallback_radius=None, diagnostics=None):
     """Select a reachable front observation cell, never cross the cloth keepout."""
     xy=grid.origin+np.moveaxis(np.indices(blocked.shape),0,-1)*grid.res
     # Include half-cell diagonal and tracking tolerance in the path keepout.
@@ -56,13 +57,25 @@ def observation_route(grid, blocked, seen, center, head, forward, keepout, stand
     start=grid.cell(center)
     dist,prev=reachable(blocked,start,grid.res,seen)
     target=head+standoff*forward
-    options=[]
+    # Reachability already covers the full grid. Keep the original ordering
+    # and score, and use farther endpoints only when the near set is empty.
+    limit=radius if fallback_radius is None else max(radius,fallback_radius)
+    options=[]; farther=[]
     for cell,cost in dist.items():
         x=grid.world(cell)
-        if np.linalg.norm(x-center)>radius or np.linalg.norm(x-target)>.22: continue
+        error=np.linalg.norm(x-target)
+        if error>.22: continue
+        distance=np.linalg.norm(x-center)
+        if distance>limit: continue
         delta=x-head
         if delta@forward<standoff-.12: continue
-        options.append((float(np.linalg.norm(x-target)+.08*cost),cost,cell))
+        bucket=options if distance<=radius else farther
+        bucket.append((float(error+.08*cost),cost,cell))
+    if diagnostics is not None:
+        diagnostics.update(approach_primary_candidates=len(options),
+                           approach_search_radius_m=radius if options else limit,
+                           approach_fallback_used=bool(not options and farther))
+    if not options: options=farther
     if not options: return blocked,None,len(dist),0
     _,_,cell=min(options)
     path=[cell]
@@ -186,7 +199,8 @@ class HumanApproach(FormationTurn):
             inside=(x>=0)&(x<self.grid.n)&(y>=0)&(y<self.grid.n)
             seen &= inside & self.grid.seen[np.clip(x,0,self.grid.n-1),np.clip(y,0,self.grid.n-1)]
         self.plan_blocked,path,n,candidates=observation_route(self.grid,blocked,seen,self.center,
-            self.head,self.forward,self.keepout,standoff,self.radius)
+            self.head,self.forward,self.keepout,standoff,2.5,
+            fallback_radius=4.,diagnostics=self.result)
         self.result.update(reachable_cells=n,observation_candidates=candidates,
             planning_margin_m=float(margin),initial_span_m=self.span)
         if path is None:

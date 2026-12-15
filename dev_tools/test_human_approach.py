@@ -8,6 +8,31 @@ from occupancy_nav import Grid
 from human_approach import observation_route, grasp_anchored_cloud
 
 class ApproachTests(unittest.TestCase):
+    def plan(self, distance, fallback=None, wall=False):
+        center=np.zeros(2)
+        g=Grid(center,res=.1,half=4.)
+        b=np.zeros((g.n,g.n),bool)
+        if wall: b[g.cell([1.,0.])[0],:]=True
+        info={}
+        _,path,_,count=observation_route(g,b,~b,center,np.array([distance,1.3]),
+            np.array([0.,-1.]),1.1,1.3,2.5,fallback_radius=fallback,diagnostics=info)
+        return path,count,info
+
+    def test_near_route_wins_even_if_farther_goal_is_more_accurate(self):
+        path,count,info=self.plan(2.6,4.)
+        self.assertTrue(path)
+        self.assertEqual((path,count),self.plan(2.6)[:2])
+        self.assertFalse(info["approach_fallback_used"])
+
+    def test_extended_route_is_bounded_and_respects_obstacles(self):
+        self.assertIsNone(self.plan(3.95)[0])
+        path,count,info=self.plan(3.95,4.)
+        self.assertTrue(path and count)
+        self.assertTrue(info["approach_fallback_used"])
+        self.assertEqual(info["approach_primary_candidates"],0)
+        self.assertIsNone(self.plan(3.95,4.,wall=True)[0])
+        self.assertIsNone(self.plan(4.3,4.)[0])
+
     def test_front_route_avoids_keepout(self):
         center=np.array([-1.6,0.]); head=np.zeros(2); f=np.array([0.,-1.])
         g=Grid(center,res=.05,half=2.5)
