@@ -138,7 +138,7 @@ def trial(env, module, params, args, folder, index):
                 if snapshot_every and steps % snapshot_every == 0:
                     np.savez_compressed(observation_folder / f"{steps:06d}.npz", **obs)
                 status = controller.status(obs)
-                if status not in ("running", "success", "failure"):
+                if status not in ("running", "success", "failure", "unverified"):
                     raise ValueError(f"Unknown controller status {status!r}")
                 phase = str(getattr(controller, "phase", getattr(controller, "state", status)))
                 if views is not None and (steps == 0 or phase != last_phase):
@@ -187,7 +187,9 @@ def trial(env, module, params, args, folder, index):
         finally:
             trace.close()
         snapshot(folder, "final", obs)
-        if args.save_failure and report["status"] != "success":
+        if args.save_failure and report["status"] == "unverified":
+            report["unverified_checkpoint_saved"] = save_slot(env, folder, "unverified")
+        if args.save_failure and report["status"] not in ("success", "unverified"):
             report["failure_checkpoint_saved"] = save_slot(env, folder, "failure")
         capture_debug("final")
         if report["status"] == "success" and args.save_success:
@@ -265,7 +267,7 @@ def main():
                 report = trial(env, module, params, args, args.output / f"trial_{i:04d}", i)
                 reports.append(report)
                 counts = {s: sum(r["status"] == s for r in reports)
-                          for s in ("success","failure","timeout","environment_ended","error")}
+                          for s in ("success","failure","unverified","timeout","environment_ended","error")}
                 write_json(args.output / "summary.json", {"counts": counts, "trials": reports})
                 # An error may leave Isaac in an invalid state; do not continue blindly.
                 if report["status"] == "error":
