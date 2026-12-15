@@ -5,7 +5,8 @@ import unittest
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"participant"))
 from occupancy_nav import Grid
-from human_approach import observation_route, grasp_anchored_cloud
+from human_approach import observation_route, grasp_anchored_cloud, departure_clear
+from formation_turn import corners
 
 class ApproachTests(unittest.TestCase):
     def plan(self, distance, fallback=None, wall=False):
@@ -51,6 +52,33 @@ class ApproachTests(unittest.TestCase):
         _,path,n,_=observation_route(g,b,~b,center,center,np.array([0.,-1.]),.95,1.15,2.5)
         self.assertIsNone(path)
         self.assertEqual(n,0)
+
+    def test_hand_floor_moves_goal_back(self):
+        g=Grid([0,0],res=.05,half=1.6)
+        mask=np.zeros_like(g.seen)
+        for floor in (.25,.46):
+            _,path,_,_=observation_route(g,mask,~mask,np.zeros(2),np.array([0.,1.5]),
+                np.array([0.,-1.]),.8,.425,2.5,hand_mid=np.array([0.,1.]),hand_floor=floor)
+            distance=1-g.world(path[-1])[1]
+            self.assertGreaterEqual(distance,floor+.025+g.res/np.sqrt(2))
+            if floor==.25: self.assertLessEqual(abs(distance-.425),.025001)
+
+    def test_padded_departure_checks_entire_segment(self):
+        g=Grid([0,0],res=.05,half=1.6)
+        start=np.zeros(2)
+        mask=np.zeros_like(g.seen)
+        mask[31:34,31:34]=True
+        parts=[[("base",corners([-.22,-.22,0],[.22,.22,.24]))]]
+        def route(point,keepout=.5):
+            def clear(cell):
+                return departure_clear(np.array([point]),parts,start,g.world(cell))
+            return observation_route(g,mask,~mask,start,np.array([1.5,0]),
+                np.array([-1.,0]),keepout,1.,2.5,escape=clear)[1]
+        self.assertIsNone(route([.23,0,.1]))
+        self.assertIsNone(route([.24,0,.1],1.5))
+        path=route([.24,0,.1])
+        self.assertTrue(path)
+        self.assertLessEqual(g.world(path[1])[0],0)
 
 class GraspCloudTests(unittest.TestCase):
     def test_connected_extent_and_distant_blue_rejected(self):

@@ -18,7 +18,7 @@ The default [policy](participant/policy.py) now continues from roll into [the dr
 
 - **55** — Repeated stalls beside the table. Confirmed obstacle persistence defaults on at `c1bc5f7`. Stall recovery is deliberately unchanged. Reproduce from reset with `bash dev_tools/cloud.sh run 55` on an idle, updated checkout.
 - **51 and 57** — At `3ad0394` both saved observations produced initial lift commands offline. Check `grasp_warning`, per-side loss and actual lift clearance in simulation. Resume from the first grasp using `bash dev_tools/cloud.sh resume "$slot"` with the original milestone NPZ and adjacent `state.json`.
-- **50 and 56** — Check the wider approach search introduced at `1774226` when the primary search finds no endpoint.
+- **50 and 56** — Resume from turn. The approach tries one hand-relative refinement within 1.7 m of the head proxy when both hand estimates are provisional. The 42.5 cm target uses the grasp midpoint. The estimated shirt radius plus 35 cm protects the head region. The projected shirt extent within 15 cm of hand height plus an 8 cm buffer limits forward travel toward the nearer hand. These are experimental margins. The original head route remains the fallback. Up to two predicted external obstructions can trigger replanning from rest. Compare achieved clearance and alignment against the old approach. Both seed 50 failure frames yielded routes offline using visible and reported points only. Isaac validation remains pending.
 - **54** — Inspect the planned rotation, height and translation against the [alignment limits](PIPELINE.md#shared-stages) before changing any limit.
 
 These are review targets. Check current reports before commissioning another run.

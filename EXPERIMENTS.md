@@ -8,6 +8,7 @@ Use [PIPELINE.md](PIPELINE.md) for stage order and [DEV_STATE.md](DEV_STATE.md) 
 
 - For an uninterrupted run, inspect `STAGES` in [policy.py](participant/policy.py).
 - For a checkpoint comparison, inspect `STAGES` in [dressing_batch.py](dev_tools/dressing_batch.py). Its `lift` raises central fabric after regrasp. Cloud `lift` picks the shirt up from the table and `central_lift` relieves tension.
+- For close approach and obstruction replanning, see [HumanApproach](participant/human_approach.py) and the [offline arrival tests](dev_tools/test_blocked_arrival.py). Resume from the turn milestone.
 - For the final partner regrasp, start with [central_hem_overarm.py](participant/central_hem_overarm.py). The direct approach remains its parent class.
 - For older trial results and commands, search [the archive](DEV_HISTORY.md) for “Floof V9”, “Additional central lift probe” or “Central hem overarm V2”.
 

@@ -2,13 +2,13 @@
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"participant"))
 from policy import calibration
-from human_approach import HumanApproach
+from human_approach import HumanApproach, Grid
 
 
 class ArrivalTests(unittest.TestCase):
@@ -62,7 +62,59 @@ class ArrivalTests(unittest.TestCase):
                 if case=="hands": c.hands.report.return_value["status"]="uncertain"
                 if case=="grasp": self.counts[1]=7
                 self.assertFalse(c(self.obs).any())
-                self.assertEqual(c.phase,"failure")
+                expected="approach_replan" if case in ("outside","intermediate") else "failure"
+                self.assertEqual(c.phase,expected)
+                self.assertNotIn("blocked_arrival",c.result)
+
+    def test_limit_and_settle(self):
+        c=self.c
+        c.turn_center[0]=.5
+        c.plan_approach=Mock(side_effect=lambda *a,**kw:c.change("g5_translate"))
+        for attempt in (1,2):
+            self.assertFalse(c(self.obs).any())
+            self.assertEqual(c.phase,"approach_replan")
+            self.obs["base_twist_world"][0,0]=.04
+            for _ in range(10): self.assertFalse(c(self.obs).any())
+            self.assertEqual(c.plan_approach.call_count,attempt-1)
+            self.obs["base_twist_world"][0,0]=0
+            for _ in range(10): self.assertFalse(c(self.obs).any())
+            self.assertEqual(c.plan_approach.call_count,attempt)
+        self.assertFalse(c(self.obs).any())
+        self.assertEqual(c.phase,"failure")
+        self.assertEqual(len(c.result["approach_replans"]),2)
+
+    def test_current_overlap_while_stopping(self):
+        c=self.c
+        c.turn_center[0]=.5
+        c(self.obs)
+        c.record_collision=Mock(return_value=False)
+        self.assertFalse(c(self.obs).any())
+        self.assertEqual(c.phase,"failure")
+
+    def test_reanchor_without_resetting_grasp(self):
+        c=self.c
+        c.grid=Grid([0,0],half=4.)
+        c.forward=np.array([0.,-1.])
+        c.head=np.array([0.,1.5])
+        c.outer_keepout=1.1
+        c.outer_standoff=1.3
+        c.total=c.last_localization=40
+        c.result["human_head_to_grasp_center_m"]=1.5
+        c.close_geometry=Mock(return_value=(np.array([0.,1.]),.8,.25))
+        c.leg=3
+        c.progress=.5
+        c.center=np.array([-1.,0.])
+        c.m0[:,0]-=1.
+        c.offset=np.array([1.,0.])
+        with patch("human_approach.footprint",return_value=[[],[]]):
+            for _ in range(10): self.assertFalse(c(self.obs).any())
+        self.assertEqual(c.phase,"g5_translate")
+        np.testing.assert_allclose(c.goals(),self.m)
+        self.assertEqual((c.leg,c.progress,c.replans),(0,0.,0))
+        self.assertEqual(c.result["observation_reference"],"hands")
+        self.assertTrue(.40-1e-8<=c.result["planned_forward_distance_m"]<=.45+1e-8)
+        c.close_geometry.return_value=(np.array([0.,1.]),.8,1.01)
+        self.assertFalse(c.guard(self.obs,self.m,c.local0,self.counts,settled=True))
 
     def test_hold_rechecks(self):
         for case in ("drift","obstruction","hands","grip","keepout","orientation"):
