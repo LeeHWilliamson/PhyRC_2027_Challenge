@@ -131,9 +131,9 @@ class RearCollarFootprint(RearCollarNavigation):
                 if new<dist.get(v,float("inf")):
                     dist[v]=new; prev[v]=u; heapq.heappush(queue,(new,v))
         self.config_log.append(dict(step=self.total,expanded=expanded,goal_count=len(goals),
-            start_blocked=bool(maps[0,start[0],start[1]]),chosen=None if chosen is None else list(chosen)))
+            start_blocked=bool(maps[0,start[0],start[1]]),chosen=None if chosen is None else [int(v) for v in chosen]))
         if chosen is None:
-            self.nav_log.append(dict(step=self.total,event="no_route",start=start, candidates=len(goals)))
+            self.nav_log.append(dict(step=self.total,event="no_route",start=[int(v) for v in start], candidates=len(goals)))
             return
         seq=[chosen]
         while seq[-1]!=initial: seq.append(prev[seq[-1]])
