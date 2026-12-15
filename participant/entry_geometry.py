@@ -67,7 +67,10 @@ def opening_frame(rim,forward):
 def hull(points):
     """Convex OUTER bound only; concavities are not assumed traversable."""
     p=sorted(set(map(tuple,points)))
-    def cross(a,b,c): return np.cross(np.subtract(b,a),np.subtract(c,a))
+    def cross(a,b,c):
+        # Scalar 2D determinant; compatible with NumPy versions requiring 3D cross products.
+        u=np.subtract(b,a); v=np.subtract(c,a)
+        return u[0]*v[1]-u[1]*v[0]
     def half(seq):
         out=[]
         for q in seq:
