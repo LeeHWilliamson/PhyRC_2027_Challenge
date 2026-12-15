@@ -418,3 +418,16 @@ Offline checks passed (53 unittest cases and baseline package smoke). Simulator 
 ./run.sh python /project/dev_tools/stage_runner.py --controller /project/participant/policy.py --seeds 47 --repeats 1 --steps 18000 --settle-steps 0 --output /output/experiments/cloud_continuous_47_v2 --log-every 40 --debug-views --debug-size 512 --save-success --save-failure
 ```
 Inspect hover_checks while in second_grasp and the settled G3 event. A successful transition alone does not establish physical grasp quality.
+
+### G5 turn entry · seed 47 v2
+
+Cloud continuous 47 v2 on the G3 revision settled both grasps and lift, then rejected turn startup before motion. The original diagnostic expanded Z by 65 mm, while planning used 25 mm. At the saved trace pose, only camera 4 pixel (111,87) of the two reported samples blocks the grid start, at the right finger and fingertip of robot 0. Neither sample blocks the measured 30 mm XY / 25 mm Z start. Their identity remains unconfirmed.
+
+Transport now filters additional muted cloth returns only near closed grippers with two compatible original color/depth anchors. Recheck an initially blocked pose at rest up to 21 ticks, retaining obstacle memory. Validate the measured start and first swept translation with 30 mm horizontal clearance. Keep ordinary translation and rotation inflation. Inspect start_checks, held_fabric_filter, padding_only_start, reachable_cells and last_collision. Offline tests and packaging passed. Partial replay retaining both points and substituting sufficient grasp evidence found a 10 cm departure. Full RGB-D and simulator motion remain untested.
+
+Next isolated development test from the VM repo root, after updating the code:
+```bash
+PARAMS=$(python3 -c 'import json; d=json.load(open("participant/stretch.json")); print(json.dumps(dict(head_base_from_optical=d["head_base_from_optical"],horizontal_fov_deg=d["horizontal_fov_deg"],robot_mask_model_path="/project/participant/stretch.json")))')
+./run.sh python /project/dev_tools/stage_runner.py --slot /output/experiments/cloud_continuous_47_v2/trial_0000/slot_failure.npz --controller /project/participant/formation_turn.py --params "$PARAMS" --steps 3600 --repeats 1 --output /output/experiments/cloud_47_turn_v3 --log-every 40 --debug-views --debug-size 512 --save-success --save-failure
+```
+Only a completed, settled turn tests transport. Follow with a fresh continuous run if successful.

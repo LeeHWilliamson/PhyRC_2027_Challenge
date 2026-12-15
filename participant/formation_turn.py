@@ -35,6 +35,49 @@ def transport_fabric_mask(rgb,depth,valid,max_depth_delta=.025):
             out[dst]|=valid[dst]&seed[src]&compatible
     return out
 
+def held_fabric_returns(obs,points,sources):
+    """Additional transport-only filter on supported obstacle samples.
+
+    Require a closed grasp, proximity, matching hue and two original fabric
+    pixels at compatible depth. Never grow from another inferred edge pixel.
+    """
+    remove=np.zeros(len(points),bool)
+    near=np.zeros(len(points),bool)
+    for i,pose in enumerate(obs["base_pose_world"]):
+        if not np.asarray(obs["gripper_close_command"]).reshape(2)[i]:
+            continue
+        mid=np.mean(obs["fingertip_position_base"][i],axis=0)@rotation_wxyz(pose[3:]).T+pose[:3]
+        near |= (np.linalg.norm(points[:,:2]-mid[:2],axis=1)<.12)&(abs(points[:,2]-mid[2])<.10)
+    for index in np.flatnonzero(near):
+        k,u,v=map(int,sources[index])
+        rgb=obs["rgb"][k]
+        r,g,b=map(float,rgb[v,u,:3])
+        # Allow muted blue, shadowed blue and yellow-white edge blends.
+        blue=b>=max(r,g)*1.12+4 and b-min(r,g)>=12
+        gold=min(r,g)>=b*1.12+4 and min(r,g)-b>=12
+        if not (blue or gold): continue
+        region=np.s_[max(0,v-4):v+5,max(0,u-4):u+5]
+        z=obs["depth"][k,...,0]
+        depth=z[region].astype(float)
+        valid=obs["depth_valid"][k,...,0][region].astype(bool)
+        anchors=(blue_mask if blue else gold_mask)(rgb[region])
+        with np.errstate(invalid="ignore"):
+            compatible=valid&np.isfinite(depth)&(depth>.08)&(depth<8.)&(abs(depth-z[v,u])<=.025)
+        remove[index]=np.count_nonzero(anchors&compatible)>=2
+    return remove
+
+
+def start_hits(points,parts,center,margin,delta=(0.,0.)):
+    """Measured formation or conservative swept box to a neighboring cell."""
+    shift=np.r_[delta,0.]
+    pad=np.array([margin,margin,.025])
+    for robot,name,lo,hi in rotated_boxes(parts,center,0.):
+        hit=inside_box(points,lo+np.minimum(shift,0)+np.r_[center,0.]-pad,
+                       hi+np.maximum(shift,0)+np.r_[center,0.]+pad)
+        if hit.any():
+            yield robot,name,np.flatnonzero(hit)
+
+
 def corners(lo,hi):
     return np.array([[x,y,z] for x in (lo[0],hi[0]) for y in (lo[1],hi[1]) for z in (lo[2],hi[2])])
 
@@ -83,7 +126,7 @@ def blocked_centers(grid,points,parts,center,theta,margin):
         np.add.at(diff,(b[:,0],b[:,1]),1)
     return diff.cumsum(0).cumsum(1)[:n,:n]>0
 
-def reachable(blocked,start,res,seen):
+def reachable(blocked,start,res,seen,departure_ok=None):
     """Dijkstra in fixed-orientation configuration space; no corner cutting."""
     n=len(blocked); dist={start:0.}; prev={}; queue=[(0.,start)]
     if blocked[start]: return {},{}
@@ -94,6 +137,7 @@ def reachable(blocked,start,res,seen):
             q=(c[0]+dx,c[1]+dy)
             if not (0<=q[0]<n and 0<=q[1]<n) or blocked[q]: continue
             if dx and dy and (blocked[c[0]+dx,c[1]] or blocked[c[0],c[1]+dy]): continue
+            if c==start and departure_ok is not None and not departure_ok(q): continue
             d=cost+res*np.hypot(dx,dy)*(1. if seen[q] else 2.5)
             if d<dist.get(q,np.inf):
                 dist[q]=d; prev[q]=c; heapq.heappush(queue,(d,q))
@@ -197,7 +241,15 @@ class FormationTurn:
     def refresh(self,obs):
         t=self.mask.prepare(obs,runtime=True)
         self.grid.observe(obs,self.matrix,self.hfov,t)
-        self.memory.update(self.grid.obstacle_points,self.grid.obstacle_sources,
+        points,sources=self.grid.obstacle_points,self.grid.obstacle_sources
+        if self.grid.fabric_mask_fn is transport_fabric_mask:
+            fabric=held_fabric_returns(obs,points,sources)
+            filtered=dict(step=self.total,count=int(fabric.sum()),sources=sources[fabric][:20].tolist(),
+                          points_world_m=points[fabric][:20].tolist())
+            self.result["held_fabric_filter"]=filtered
+            self.result.setdefault("initial_held_fabric_filter",filtered)
+            points,sources=points[~fabric],sources[~fabric]
+        self.memory.update(points,sources,
             np.asarray(obs["base_pose_world"],float),self.total,np.asarray(obs["rgb"]))
         self.points,self.sources,self.source_steps,self.persistent,self.memory_rows=self.memory.arrays()
         self.last_map=self.total
@@ -220,6 +272,18 @@ class FormationTurn:
         near=q[np.linalg.norm(q[:,:2]-c,axis=1)<.35]
         if len(near)<25 or len(near)<.75*len(q) or np.ptp(near[:,2])<.10: return None
         return np.median(near[:,:2],axis=0)
+
+    def start_evidence(self,obs,hits,start):
+        evidence=[]
+        for robot,name,ids in hits:
+            pose=obs["base_pose_world"][robot]
+            p=self.points[ids[:20]]
+            evidence.append(dict(robot=robot,component=name,point_count=len(ids),
+                points_world_m=p.tolist(),points_base_m=((p-pose[:3])@rotation_wxyz(pose[3:])).tolist(),
+                sources=self.sources[ids[:20]].tolist(),observation_steps=self.source_steps[ids[:20]].tolist(),
+                rgb=[self.memory_rows[j]["rgb"] for j in ids[:20]],
+                cell=list(map(int,start)),step=self.total))
+        return evidence
 
     def initialize(self,obs):
         m,local,counts=self.measure(obs)
@@ -246,11 +310,32 @@ class FormationTurn:
         margin=.03+self.grid.res/np.sqrt(2)
         blocked=blocked_centers(self.grid,self.points,parts,self.center,0.,margin)
         self.plan_blocked=blocked.copy()
-        # Never silently clear a blocked initial configuration.
+        # The grid is anchored at the measured center. Its initial pose has
+        # no half-cell uncertainty. Keep full padding everywhere else.
+        departure_ok=None
+        self.result.update(initial_control_margin_m=.03,planning_margin_m=float(margin))
         if blocked[start]:
-            self.result["initial_blocked"]=True
-            self.record_collision(obs,np.zeros((2,9)),margin=margin)
-            self.fail("Initial formation intersects conservative observed obstacle envelope"); return
+            exact=list(start_hits(self.points,parts,self.center,.03))
+            padded=list(start_hits(self.points,parts,self.center,margin))
+            evidence=self.start_evidence(obs,exact or padded,start)
+            self.result.setdefault("start_checks",[]).append(dict(step=self.total,
+                overlap=bool(exact),hits=evidence,filtered=self.result["held_fabric_filter"]))
+            # Reobserve on separate control ticks. Retain all occupancy memory,
+            # including stale returns until their normal expiration.
+            if self.total<self.memory.ttl+1:
+                self.change("g5_reobserve")
+                return
+            if exact or not padded:
+                self.result["initial_blocked"]=True
+                self.last_collision=evidence[0] if evidence else None
+                self.fail("Measured formation blocked after reobservation"); return
+            self.result["padding_only_start"]=True
+            blocked[start]=False
+            self.plan_blocked[start]=False
+            def departure_ok(cell):
+                delta=self.grid.world(cell)-self.center
+                return next(start_hits(self.points,parts,self.center,.03,delta),None) is None
+        self.result["start_check_step"]=self.total
         seen=np.ones_like(blocked)
         # Coverage of both base-center tracks, not merely the garment center.
         for pose in self.pose0:
@@ -258,7 +343,7 @@ class FormationTurn:
             idx=np.indices(seen.shape); x=idx[0]+shift[0]; y=idx[1]+shift[1]
             inside=(x>=0)&(x<self.grid.n)&(y>=0)&(y<self.grid.n)
             seen &= inside & self.grid.seen[np.clip(x,0,self.grid.n-1),np.clip(y,0,self.grid.n-1)]
-        dist,prev=reachable(blocked,start,self.grid.res,seen)
+        dist,prev=reachable(blocked,start,self.grid.res,seen,departure_ok)
         human=self.human_hint(obs)
         candidates=[]; best=None; self.turn_masks=[]
         angles=np.linspace(0,self.angle,int(np.ceil(self.angle/np.deg2rad(5)))+1)
@@ -389,6 +474,12 @@ class FormationTurn:
         self.total+=1; self.n+=1
         m,local,c=self.measure(obs)
         if not self.guard(obs,m,local,c): return a
+        if self.phase=="g5_reobserve":
+            # Keep the grippers latched and remeasure while stationary. A
+            # transient loss of cloth evidence must not authorize departure.
+            if self.total-self.last_map>=5 or self.total>=self.memory.ttl+1:
+                self.initialize(obs)
+            return a
         if self.total-self.last_map>=5: self.refresh(obs)
         poses=np.asarray(obs["base_pose_world"],float)
         ctl=np.asarray(obs["controller_target"],float)
