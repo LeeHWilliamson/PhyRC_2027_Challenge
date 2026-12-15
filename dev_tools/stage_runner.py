@@ -108,6 +108,7 @@ def trial(env, module, params, args, folder, index):
     write_json(folder / "report.json", report)
     obs = None
     views = None
+    cloth_load = None
     try:
         obs, reset_info = env.reset(seed=getattr(args, "seed", 0))
         report["reset_settling"] = reset_info.get("reset_settling")
@@ -154,6 +155,9 @@ def trial(env, module, params, args, folder, index):
         observation_folder = folder / "observations"
         snapshot_every = getattr(args, "snapshot_every", 0)
         if snapshot_every: observation_folder.mkdir()
+        if args.cloth_load_diagnostics:
+            from cloth_load_diagnostics import ClothLoadDiagnostics
+            cloth_load = ClothLoadDiagnostics(env, folder)
         initial_t = float(obs["simulation_time_s"])
         trace = (folder / "trace.jsonl").open("w", buffering=1)
         steps = 0
@@ -220,6 +224,10 @@ def trial(env, module, params, args, folder, index):
                             (diagnostic_folder / f"{label}_error.txt").write_text(traceback.format_exc())
                 if action.shape != (2,9) or not np.isfinite(action).all() or np.any(np.abs(action)>1):
                     raise ValueError("Invalid action: expected finite (2,9) within [-1,1]")
+                if cloth_load is not None:
+                    cloth_load.step = steps
+                    cloth_load.phase = str(getattr(controller, "phase", phase))
+                    cloth_load.action = action.tolist()
                 obs, _, terminated, truncated, _ = env.step(action)
                 steps += 1
                 if terminated or truncated:
@@ -231,6 +239,9 @@ def trial(env, module, params, args, folder, index):
             report["elapsed_sim_s"] = float(obs["simulation_time_s"]) - initial_t
         finally:
             trace.close()
+            if cloth_load is not None:
+                report["cloth_load_private"] = cloth_load.close()
+                cloth_load = None
         snapshot(folder, "final", obs)
         if args.save_failure and report["status"] == "unverified":
             report["unverified_checkpoint_saved"] = save_slot(env, folder, "unverified")
@@ -258,6 +269,8 @@ def trial(env, module, params, args, folder, index):
         report["error"] = repr(exc)
         (folder / "error.txt").write_text(traceback.format_exc())
     finally:
+        if cloth_load is not None:
+            report["cloth_load_private"] = cloth_load.close()
         if views is not None:
             views.close()
         report["wall_s"] = time.perf_counter() - started
@@ -285,6 +298,7 @@ def main():
     p.add_argument("--settle-steps", type=int, default=20)
     p.add_argument("--reset-settle-ticks", type=int, default=90,
                    help="Development reset settling at 60 Hz; minimum 60, default 90")
+    p.add_argument("--cloth-load-diagnostics", action="store_true", help="Private human-only native control-tick strain/compliance trace; never policy input")
     p.add_argument("--contact-diagnostics", action="store_true", help="Save synchronized public RGB-D and geometric overlays at grasp transitions")
     p.add_argument("--debug-views", action="store_true", help="Human-only external camera PNGs at phase transitions and endpoints")
     p.add_argument("--debug-robot", type=int, choices=(0,1), default=None, help="Override automatic camera tracking robot selection")
