@@ -165,7 +165,13 @@ class Sequence:
             if status == "running" and not self.settling:
                 if self.actions >= cap:
                     return self.fail("stage action limit")
+                watch = name in ("pregrasp","second_grasp")
+                if watch:
+                    prior = len(child.result.get("alignment_warnings",[]))
                 a = np.asarray(child(obs), dtype=np.float32)
+                if watch:
+                    for warning in child.result.get("alignment_warnings",[])[prior:]:
+                        self.event("alignment_warning", **warning)
                 if child.phase == "failure":
                     return self.fail(child.result.get("reason", "controller stopped"))
                 # Navigation has its own bounded FK wait. Some legacy

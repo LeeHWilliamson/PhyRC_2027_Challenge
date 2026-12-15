@@ -32,6 +32,7 @@ class DualTabletopPregrasp:
 
     def change(self,phase):
         self.phase=phase; self.n=0; self.stable=Stable(10)
+        self.lateral_stopped=False
 
     def fail(self,reason):
         self.result.update(reason=reason,failed_phase=self.phase)
@@ -167,6 +168,46 @@ class DualTabletopPregrasp:
                     return False
         return True
 
+    def align_lateral(self,obs,a,mid,next_phase):
+        """Stop inside 8 mm, restart outside 15 mm. Give strafe four seconds.
+        Preserve the measured hover checks around the achievable approach line.
+        """
+        i=self.robot
+        pose=obs["base_pose_world"][i]
+        error=float((world_to_base(self.targets[i],pose)-world_to_base(mid,pose))[1])
+        speed=float(np.linalg.norm(obs["base_twist_world"][i,:3]))
+        a[i,1]=0.
+        if not np.isfinite([error,speed]).all() or abs(error)>.075:
+            self.fail("Target outside local lateral correction budget")
+            return
+        expired=self.n>=80
+        if abs(error)<.008 or expired:
+            self.lateral_stopped=True
+        elif abs(error)>=.015:
+            self.lateral_stopped=False
+        if not self.lateral_stopped:
+            a[i,1]=np.clip(2*error,-.035,.035)
+        if not self.stable.update((abs(error)<.015 or expired) and speed<.02):
+            return
+        a[i,1]=0.
+        self.park[i,:2]=pose[:2]
+        if expired:
+            original=self.targets[i].copy()
+            # Preserve world height and arm reach. Correct only the lateral
+            # component so hover/verify cannot veto the same residual again.
+            axis=rotation_wxyz(pose[3:])[:2,1]
+            if abs(error)>=.015:
+                self.targets[i][:2]-=error*axis/(axis@axis)
+            self.result.setdefault("alignment_warnings",[]).append(dict(
+                phase=self.phase,robot=int(i),step=int(self.total),phase_step=int(self.n),
+                reason="lateral correction budget reached",decision="attempt_grasp",
+                lateral_error_m=error,base_speed_m_s=speed,
+                original_target_world_m=original.tolist(),
+                approach_target_world_m=self.targets[i].tolist(),
+                midpoint_world_m=mid.tolist(),base_pose_world=pose.tolist()))
+        self.reference(obs)
+        self.change(next_phase)
+
     def ready(self,obs,i):
         tips,mid,vertical=self.measure(obs,i)
         error=mid[:2]-self.targets[i][:2]
@@ -222,17 +263,8 @@ class DualTabletopPregrasp:
             if self.stable.update(abs(self.roll_goal-ctl[4])<.015 and vertical>.90):
                 self.reference(obs); self.change("align"); a[i,7]=0.
         elif self.phase=="align":
-            e=world_to_base(self.targets[i],pose)-world_to_base(mid,pose)
-            # Small lateral correction only, from already verified parked pose.
-            if abs(e[1])>.075:
-                self.fail("Target outside local lateral correction budget"); return np.zeros_like(a)
-            a[i,1]=np.clip(2*e[1],-.035,.035)
-            # Do not fight the original parked pose after alignment.
-            if abs(e[1])<.012:
-                a[i,1]=0.
-                self.park[i,:2]=pose[:2]
-            if self.stable.update(abs(e[1])<.012 and np.linalg.norm(obs["base_twist_world"][i,:3])<.02):
-                self.reference(obs); self.change("extend"); a[i,1]=0.
+            self.align_lateral(obs,a,mid,"extend")
+            if self.phase=="failure": return np.zeros_like(a)
         elif self.phase=="extend":
             e=world_to_base(self.targets[i],pose)-world_to_base(mid,pose)
             a[i,4]=bounded_position(e[0],pending[1],1.21,.075,4.)

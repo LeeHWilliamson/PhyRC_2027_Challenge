@@ -40,6 +40,16 @@ def snapshot(folder, label, obs):
                 f.write(np.ascontiguousarray(rgb, dtype=np.uint8).tobytes())
 
 
+def save_policy_views(folder, event, obs):
+    """Use the existing five RGB frames, with no new render products."""
+    from debug_views import png
+    dest = folder / "policy_views"
+    dest.mkdir(exist_ok=True)
+    label = f"{event['tick']:06d}_{event['stage']}_{event['event']}"
+    for i, rgb in enumerate(obs["rgb"]):
+        png(dest / f"{label}_cam{i}.png", rgb)
+
+
 def state_summary(obs):
     return {k: np.asarray(v).tolist() for k,v in obs.items()
             if k not in ("rgb", "depth", "depth_valid")}
@@ -178,6 +188,14 @@ def trial(env, module, params, args, folder, index):
                 action = np.asarray(controller(obs), dtype=np.float32)
                 if milestones:
                     for event in controller.events[before:]:
+                        if event["event"] == "alignment_warning":
+                            report.setdefault("alignment_warnings", []).append(event)
+                            write_json(folder / "report.json", report)
+                        if ("rgb" in obs and event["event"] in ("start","alignment_warning","failure")):
+                            try:
+                                save_policy_views(folder, event, obs)
+                            except OSError as exc:
+                                report.setdefault("image_errors", []).append(str(exc))
                         if event["event"] == "settled" and event["stage"] in MILESTONES:
                             info = save_handoff(controller, event, folder,
                                 lambda dest, key: save_slot(env, dest, key), report)

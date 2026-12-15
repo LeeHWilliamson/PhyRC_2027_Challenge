@@ -220,11 +220,8 @@ class SecondGrasp(FirstGrasp):
             if self.stable.update(abs(err)<.012 and abs(pending[0])<.012):
                 self.reference(obs); self.change("g3_align"); a[i,3]=0
         elif self.phase=="g3_align":
-            if abs(e[1])>.075:
-                self.fail("G3 lateral correction outside budget"); return a
-            a[i,1]=np.clip(2*e[1],-.035,.035) if abs(e[1])>=.012 else 0.
-            if self.stable.update(abs(e[1])<.012 and np.linalg.norm(obs["base_twist_world"][i,:3])<.02):
-                self.reference(obs); self.change("g3_extend"); a[i,1]=0
+            self.align_lateral(obs,a,mid,"g3_extend")
+            if self.phase=="failure": return np.zeros_like(a)
         elif self.phase=="g3_extend":
             if not .10<=ctl[1]+e[0]-pending[1]<=.52:
                 self.fail("G3 target outside arm workspace"); return a

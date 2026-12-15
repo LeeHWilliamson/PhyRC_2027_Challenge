@@ -6,7 +6,8 @@ from pathlib import Path
 
 import numpy as np
 
-MILESTONES = ("lift", "turn", "approach", "alignment", "roll")
+MILESTONES = ("nav", "pregrasp", "first_grasp", "second_grasp",
+              "lift", "turn", "approach", "alignment", "roll")
 
 
 def digest(path):

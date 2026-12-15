@@ -62,7 +62,7 @@ class CheckpointTests(unittest.TestCase):
         self.addCleanup(d.cleanup)
         self.path=Path(d.name)
         self.args=SimpleNamespace(controller=runner.ROOT/"participant/policy.py",slot=None,
-            seed=47,debug_views=False,contact_diagnostics=False,log_every=40,steps=160,
+            seed=47,debug_views=False,contact_diagnostics=False,log_every=40,steps=240,
             save_milestones=True,save_failure=False,save_success=False,resume_milestone=False)
         self.module=runner.load_controller(self.args.controller)
         stages=[(name,Stage,1) for name in MILESTONES]+[("widen",Stop,1)]
@@ -92,10 +92,39 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(again["status"],"failure")
         self.assertEqual(again["diagnostics"]["events"][0]["stage"],"alignment")
         self.assertEqual(again["diagnostics"]["hands"]["frame_count"],5)
-        self.assertEqual(again["checkpoints"][0]["tick"],84)
+        self.assertEqual(again["checkpoints"][0]["tick"],21*(MILESTONES.index("alignment")+1))
         self.args.slot.write_bytes(b"wrong")
         with self.assertRaises(ValueError):
             read_handoff(self.args.slot)
+
+    def test_resume_each_early_stage(self):
+        self.run_trial("original")
+        for i,key in enumerate(("nav","pregrasp","first_grasp","second_grasp")):
+            self.args.slot=self.path/"original/checkpoints"/key/f"slot_{key}.npz"
+            self.args.resume_milestone=True
+            report=self.run_trial("resume_"+key)
+            self.assertEqual(report["diagnostics"]["events"][0]["stage"],MILESTONES[i+1])
+            self.assertEqual(report["checkpoints"][0]["tick"],21*(i+2))
+
+    def test_warning_and_camera_evidence_survive_later_failure(self):
+        class Warn(Stage):
+            def __call__(self, obs):
+                self.result["alignment_warnings"]=[dict(robot=1,lateral_error_m=.026)]
+                return super().__call__(obs)
+        stages=[("pregrasp",Warn,1),("first_grasp",Stop,1)]
+        self.module.make_controller=lambda params:self.module.Sequence(stages)
+        original=self.env.obs
+        self.env.obs=lambda:dict(original(),rgb=np.zeros((5,4,4,3),np.uint8))
+        from unittest.mock import patch
+        with patch("human_memory.HumanMemory.sample"):
+            report=self.run_trial("photos")
+        self.assertEqual(report["status"],"failure")
+        self.assertEqual(report["alignment_warnings"][0]["robot"],1)
+        folder=self.path/"photos/policy_views"
+        for tag in ("pregrasp_start","pregrasp_alignment_warning","first_grasp_failure"):
+            files=list(folder.glob(f"*_{tag}_cam*.png"))
+            self.assertEqual(len(files),5)
+            self.assertTrue(files[0].read_bytes().startswith(b"\x89PNG"))
 
     def test_memory_types_and_repeated_restore(self):
         self.run_trial("first")
