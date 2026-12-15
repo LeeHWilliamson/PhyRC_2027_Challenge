@@ -67,6 +67,7 @@ class BilateralInsertion(InsertionWiden):
         colors=np.asarray([self.memory.rows[k]["rgb"] or [0,0,0] for k in keys],float)
         r,g,b=colors.T
         eligible=((b>=np.maximum(r,g)*1.10+3)&(b-np.minimum(r,g)>=7))|((np.minimum(r,g)>=1.15*b+5)&(np.minimum(r,g)-b>=12))
+        eligible &= np.asarray([self.memory.rows[k]['last']<self.total for k in keys])
         reobserved=np.zeros(len(keys),bool)
         for i in (0,1):
             k=i+3; pose=poses[i]
@@ -93,7 +94,11 @@ class BilateralInsertion(InsertionWiden):
         for k in (3,4):
             rgb=obs["rgb"][k]; z=obs["depth"][k,...,0]; valid=obs["depth_valid"][k,...,0]
             old=shaded_fabric_mask(rgb,z,valid); new=cloth_mask(rgb,z,valid)
-            counts[str(k)]=dict(added=int((new&~old).sum()),restored=int((old&~new).sum()))
+            added=new&~old
+            v,u=np.nonzero(added)
+            counts[str(k)]=dict(added=int(added.sum()),restored=int((old&~new).sum()),
+                                added_examples_uv=np.column_stack((u,v))[:20].tolist(),
+                                added_examples_rgb=rgb[v[:20],u[:20],:3].tolist())
         self.result["cloth_mask_delta_pixels"]=counts
         if len(self.cloth_filter_events)<100 and removed:
             self.cloth_filter_events.append(dict(step=self.total,removed=removed[:20],count=len(removed)))
