@@ -7,7 +7,7 @@ from overnight_batch import ROOT,container_path,run,write,project_containers
 STAGES=[
  ("alignment","dressing_alignment",2400,"success"),
  ("roll","opening_roll",1000,"success"),
- ("insertion","contact_tolerant_insertion",1000,"unverified"),
+ ("insertion","contact_tolerant_insertion",1600,"unverified"),
  ("inchworm","operation_floof_alternating",600,"unverified"),
  ("front","rear_navigation_only",1500,"success"),
  ("regrasp","rear_lower_center_grasp_only",500,"unverified"),
