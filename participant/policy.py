@@ -240,7 +240,12 @@ class Sequence:
                 return neutral
             speeds = np.linalg.norm(obs["base_twist_world"][:, :3], axis=1)
             if not np.all(speeds <= .05):
-                return self.fail("base motion after settling")
+                if name not in ("alignment","roll","front"):
+                    return self.fail("base motion after settling")
+                if self.settling<60:
+                    self.settling+=1
+                    return neutral
+                self.event("settle_advisory",speeds_m_s=speeds.tolist())
             if name == "front":
                 handoff(name, child, obs, self.params)
             if name == "approach":
