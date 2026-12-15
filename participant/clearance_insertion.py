@@ -20,7 +20,8 @@ class ClearanceInsertion(SimpleInsertion):
         m=self.observe_rim(obs)
         self.result["pre_advance_lateral"]=self.lateral_metrics(m)
         if m is None or any(s is None or not s["straddles"] for s in m["sides"]):
-            self.fail("Fresh vertical straddling evidence unavailable"); return
+            if not getattr(self,"best_effort_dressing",False): self.fail("Fresh vertical straddling evidence unavailable"); return
+            self.warn("Fresh vertical straddling evidence unavailable; attempt clearance planning")
         if not self.coverage(m):
             self.warn("Soft lateral target incomplete; evaluate actual sweep",metrics=self.lateral_metrics(m))
         self.refresh(obs)
@@ -173,7 +174,8 @@ class ClearanceInsertion(SimpleInsertion):
         if self.phase=="clearance_plan":
             m=self.observe_rim(obs)
             if m is None or any(s is None or min(self.hl[j,2]-s["lower_m"],s["upper_m"]-self.hl[j,2])<.005 or abs(self.hl[j,2]-s["center_m"])>.012 for j,s in enumerate(m["sides"])):
-                self.fail("Vertical alignment lost before prospective planning"); return a
+                if not getattr(self,"best_effort_dressing",False): self.fail("Vertical alignment lost before prospective planning"); return a
+                self.warn("Vertical alignment uncertain before prospective planning")
             self.plan(obs)
             return a
         p=np.asarray(obs["base_pose_world"],float)
