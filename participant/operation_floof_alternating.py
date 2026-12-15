@@ -6,6 +6,7 @@ from operation_floof_direct_strafe import OperationFloofDirectStrafe
 from dressing_collision import DISTAL
 
 class OperationFloofAlternating(OperationFloofDirectStrafe):
+    best_effort_dressing=True
     def __init__(self,params):
         self.first=int(params.get("alternate_first",0))
         self.window=float(params.get("alternate_window_s",1.))
@@ -99,7 +100,11 @@ class OperationFloofAlternating(OperationFloofDirectStrafe):
         if not self.sweep(obs,a):
             self.refresh(obs)
             if not self.sweep(obs,a):
-                self.fail("Non-advisory rigid obstruction"); return np.zeros_like(a)
+                self.result.setdefault("rigid_vetoes",[]).append(dict(step=self.total,phase=self.phase,collision=self.last_collision))
+                # Veto motion, not the experiment. Try the other side on its
+                # next scheduled turn; keep release intent if already chosen.
+                a[:,:8]=0.
+                return a
         return a
 
     def diagnostics(self,obs):
