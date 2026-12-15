@@ -147,9 +147,10 @@ class ContactTolerantInsertion(ClearanceInsertion):
         centers=[]; axes=[]; radii=[]; fitted=[]
         for h in sorted(self.hands["hands"],key=lambda h:h["side"]):
             shape=shapes.get(h["side"])
-            centers.append((np.asarray(h["center_world_m"])-self.origin)@self.R.T)
             axis=np.array([0.,1.,0.]) if shape is None else -np.asarray(shape["axis_world"])@self.R.T
             valid=shape is not None and axis[1]>.25
+            center=shape["center_world_m"] if valid else h["center_world_m"]
+            centers.append((np.asarray(center)-self.origin)@self.R.T)
             axes.append(axis if valid else np.array([0.,1.,0.]))
             radii.append(float(shape["radii_m"][0]) if valid else .04)
             fitted.append(bool(valid))
@@ -163,9 +164,9 @@ class ContactTolerantInsertion(ClearanceInsertion):
         a=np.zeros((2,9),np.float32)
         self.total+=1; self.n+=1
         if not self.guard(obs): return a
+        if self.n%5!=1: return a
         self.refresh(obs)
         if self.mask.runtime_hold: self.fail("Runtime FK mismatch"); return a
-        if self.n%5!=1: return a
         m=self.observe_rim(obs)
         states=vertical_states(m,self.hl)
         self.vertical_rows.append(states)
@@ -183,10 +184,11 @@ class ContactTolerantInsertion(ClearanceInsertion):
             if narrow:
                 self.roll_candidates=[]; self.roll_cursor=0
                 self.begin_roll(obs)
+                if self.phase=="simple_roll": self.roll_candidates=self.roll_candidates[:4]
             else:
                 self.begin_height(obs)
             return a
-        self.result["vertical_entry_state"]="straddles" if all(x=="straddles" for x in states) else "uncertain"
+        self.result["vertical_entry_state"]="straddles" if all(all(x=="straddles" for x in row) for row in self.vertical_rows[-3:]) else "uncertain"
         self.begin_entry(obs)
         return a
 
