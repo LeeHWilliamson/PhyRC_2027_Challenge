@@ -539,3 +539,6 @@ User confirmed gold collar not reliably visible from frontal staging view. `part
 
 ### Additional central lift probe
 Lower-center grasp-only V1 completed in 119 ticks (5.95 s), closure error .02465 m, lift .17647 m, zero blocked actions and native compliance scale 1 throughout. User visually confirmed fluid accurate grasp. Preserve `output/experiments/rear_lower_center_grasp_only_v1/trial_0000/slot_unverified.npz`. New `participant/central_lift_probe.py` (c420c48) commands only robot 0 lift, additional .30 m by default, partner neutral, both grip intents retained, 6 s lift budget then 1 s hold. No software collision veto, simulation-only probe; measured lift logged, no dressing verification. Runtime untested.
+
+### Elevated forward probe
+Central lift V1 achieved .29789 m additional lift in 3.45 s, native compliance scale 1 throughout, hold mean p99 .14136; user confirmed relaxed fabric. Preserve central_lift_probe_v1_gui terminal checkpoint. New `participant/elevated_forward_probe.py` (0a3c254) reuses V2 release/forward logic with .25 normalized speed, 1 s progress window and .025 m threshold; stops at first stall or inherited 10 s forward budget, no lowering/retry. Simulation-only, no software collision veto, unchanged physics, runtime untested.
