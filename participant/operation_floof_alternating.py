@@ -85,8 +85,11 @@ class OperationFloofAlternating(OperationFloofDirectStrafe):
                     self.active=1-i
                     self.turn_start=now; self.turn_grasp=progress.copy()
             if now-self.start_time>=20. and self.phase=="traverse":
-                self.result["completion"]="alternating traversal budget exhausted; no verified shoulder placement"
-                self.settle_time=now; self.change("settle"); return a
+                self.release_robot=int(np.argmin([v if v is not None else float("inf") for v in self.last_turn_progress]))
+                self.release_time=now
+                self.result["release_trigger"]=dict(step=self.total,robot=self.release_robot,
+                    last_turn_progress_m=self.last_turn_progress.copy(),reason="traversal_budget_best_effort")
+                self.change("release_pull")
             if self.phase=="traverse":
                 a[self.active,:3]=super().traversal_base_action(obs,self.active,lateral)
         if self.phase=="release_pull":
