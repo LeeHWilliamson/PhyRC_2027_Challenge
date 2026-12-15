@@ -245,12 +245,17 @@ class FirstGrasp(DualTabletopPregrasp):
     def partner_intent_ok(self,obs):
         return not bool(np.asarray(obs["gripper_close_command"]).reshape(2)[1-self.robot])
 
+    def uncertain_retention(self,obs,e,reason):
+        self.fail(reason)
+
     def status(self,obs):
         if self.phase=="init": self.initialize(obs)
         if self.phase=="success":
             e=self.visual(obs); self.last_visual=e
-            if not bool(np.asarray(obs["gripper_close_command"]).reshape(2)[self.robot]) or not self.partner_intent_ok(obs) or not self.retained(e):
-                self.fail("Retention proxy lost during settling")
+            if not bool(np.asarray(obs["gripper_close_command"]).reshape(2)[self.robot]) or not self.partner_intent_ok(obs):
+                self.fail("Gripper intent changed during settling")
+            elif not self.retained(e):
+                self.uncertain_retention(obs,e,"Retention proxy lost during settling")
         return self.phase if self.phase in ("success","failure") else "running"
 
     def __call__(self,obs):
@@ -456,7 +461,7 @@ class FirstGrasp(DualTabletopPregrasp):
                     self.change("retention_probe")
                 else:
                     self.result["acquisition_outcome"]="uncertain"
-                    self.fail("Retention unconfirmed after bounded probe; inspect grasp")
+                    self.uncertain_retention(obs,e,"Retention unconfirmed after bounded probe; inspect grasp")
         elif self.phase=="retention_probe":
             a[i,3]=bounded_position(self.probe_goal-mid[2],pending[0],1.54,.025,4.)
             if self.stable.update(abs(self.probe_goal-mid[2])<.008 and abs(pending[0])<.012):

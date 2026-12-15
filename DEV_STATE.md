@@ -1,5 +1,11 @@
 # DEV_STATE.md — PhyRC Stage 1 sprint
 
+## 2026-12-15 · Verify second grasp during lift
+
+Active branch `dual-tabletop-pickup`, starting from `1774226`. After both closures, weak G3 retention can proceed to G4 with a `grasp_warning` event. G3 allows holder XY drift from 35 to 50 mm only with both grippers closed and at least 32 elevated blue points per side. This is a provisional margin based on the drift in trial 57. Other pose and sweep checks still apply. G4 gives the existing lift ramp 60 mm to move clear of table-height fabric before counting consecutive misses in each moving gripper window. Twenty misses on one side stop the trial and record `retention_loss`. Occlusion can still mimic a drop. Final clearance and settling checks remain required.
+
+Offline, the saved observations one step after failures 51 and 57 produced warnings and positive lift commands on both sides with approximate holder references from the preceding trace samples. No physical lift was simulated. Next test on the VM from the first grasp checkpoint, first 57 then 51. Inspect warnings, retention loss and lift clearance. Use `bash dev_tools/cloud.sh resume output/experiments/cloud_seed_57_20261215T134752Z_284177/trial_0000/checkpoints/first_grasp/slot_first_grasp.npz` from the updated checkout. The following integration notes describe earlier revisions.
+
 ## 2026-12-14 · Fresh-reset integration and audit
 
 **Read this section first.** Work is isolated on `integrated-public-policy` from `dual-tabletop-pickup` at `5f50f13`. Last policy change `136691d`. Earlier entries below are historical. The running batch uses its existing checkout. No simulator, container, training, scoring or submission was run here. No batch outcome inferred.

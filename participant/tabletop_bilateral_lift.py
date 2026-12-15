@@ -26,7 +26,7 @@ class BilateralLift:
     def reset(self):
         self.phase="init"; self.n=0; self.total=0
         self.result={}; self.transitions=[]; self.history=[]
-        self.stable=Stable(10); self.loss=Stable(20)
+        self.stable=Stable(10); self.loss=[Stable(20),Stable(20)]
         self.model.reset_monitor(); self.last_sweep=None; self.map_step=-100
         self.m0=None; self.robot=None; self.expansion_progress=0.
         self.clearance_loss=Stable(20)
@@ -99,7 +99,7 @@ class BilateralLift:
         self.table_z=float(np.median(plane[:,2]))
         e=self.evidence(obs,m,p)
         if not self.retained(e):
-            self.fail("Initial bilateral visual retention unconfirmed"); return
+            self.result["grasp_warnings"]=[dict(reason="Weak initial lift evidence",evidence=e)]
         self.m0=m.copy()
         self.span0=float(np.linalg.norm(m[1,:2]-m[0,:2]))
         self.axis=(m[1,:2]-m[0,:2])/self.span0
@@ -113,6 +113,21 @@ class BilateralLift:
             requested_lift_m=self.lift,max_lift_m=self.max_lift,
             requested_expansion_m=self.expansion,visible_clearance_threshold_m=self.clearance)
         self.change("g4_lift")
+
+    def check_follow(self,m,e):
+        # Let the existing lift ramp separate the moving observation windows
+        # from tabletop fabric. Count consecutive misses independently per side.
+        rise=m[:,2]-self.m0[:,2]
+        if self.phase=="g4_lift" and min(rise)<.060:
+            return True
+        misses=[counter.update(n<8) for counter,n in zip(self.loss,e["near_blue_points"])]
+        if any(misses):
+            self.result["retention_loss"]=dict(step=self.total,rise_m=rise.tolist(),
+                robots=[i for i,bad in enumerate(misses) if bad],evidence=e,
+                consecutive_misses=[counter.count for counter in self.loss])
+            self.fail("Fabric absent near gripper for 20 frames after lift began (slip or occlusion)")
+            return False
+        return True
 
     def pending(self,obs,local):
         return np.asarray(obs["controller_target"],float)[:,0]-self.ctl0[:,0]-(local[:,2]-self.local0[:,2])
@@ -217,8 +232,7 @@ class BilateralLift:
         self.total+=1; self.n+=1
         m,local,p=self.measure(obs); e=self.evidence(obs,m,p)
         if not self.guards(obs,m,local,e): return a
-        if self.loss.update(not self.retained(e)):
-            self.fail("Bilateral visual evidence lost; slip or occlusion"); return a
+        if not self.check_follow(m,e): return a
         if self.n>600 or self.total>1600:
             self.fail("G4 convergence budget exhausted"); return a
         pending=self.pending(obs,local)

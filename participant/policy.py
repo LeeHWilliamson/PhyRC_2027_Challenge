@@ -158,7 +158,13 @@ class Sequence:
             if 0 < self.settling < 20:
                 self.settling += 1
                 return neutral
+            track_grasp = name in ("second_grasp","lift")
+            prior_grasp = len(child.result.get("grasp_warnings",[])) if track_grasp else 0
             status = child.status(obs)
+            if track_grasp:
+                for warning in child.result.get("grasp_warnings",[])[prior_grasp:]:
+                    self.event("grasp_warning", **warning)
+                prior_grasp = len(child.result.get("grasp_warnings",[]))
             if isinstance(child, HumanApproach) and self.actions == 0:
                 self.event("orientation", source=child.result.get("orientation_source","unavailable"),
                            reasons=child.result.get("entry_reasons",[]))
@@ -174,6 +180,9 @@ class Sequence:
                 if turning:
                     prior_phase = child.phase
                 a = np.asarray(child(obs), dtype=np.float32)
+                if track_grasp:
+                    for warning in child.result.get("grasp_warnings",[])[prior_grasp:]:
+                        self.event("grasp_warning", **warning)
                 if turning and prior_phase != child.phase:
                     if child.phase == "turn_replan":
                         self.event("replan_stop", attempt=child.replans,

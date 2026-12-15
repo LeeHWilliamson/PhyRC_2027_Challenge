@@ -159,12 +159,39 @@ class SecondGrasp(FirstGrasp):
         self.reference(obs)
         self.change("g3_raise")
 
+    def warn_grasp(self,reason,**details):
+        warnings=self.result.setdefault("grasp_warnings",[])
+        if not any(w["reason"]==reason for w in warnings):
+            warnings.append(dict(reason=reason,step=self.total,**details))
+
+    def uncertain_retention(self,obs,e,reason):
+        # Only G3 can use the upcoming coordinated lift as a second test.
+        if not np.all(obs["gripper_close_command"]):
+            self.fail("Expected both grippers closed before lift")
+            return
+        self.warn_grasp(reason,robot=self.robot,evidence=e)
+        self.result["acquisition_outcome"]="uncertain"
+        if self.phase!="success":
+            self.change("success")
+
     def holder_stationary(self,obs):
         j=self.holder
         pose=obs["base_pose_world"][j]
+        travel=float(np.linalg.norm(pose[:2]-self.original_start[j,:2]))
+        if travel>.035:
+            # Allow up to 15 mm extra XY drift only after both grips close,
+            # with four times the usual minimum evidence at each end.
+            self.result["holder_travel_m"]=travel
+            if travel>.050 or not np.all(obs["gripper_close_command"]):
+                return False
+            active=self.visual(obs)
+            holder=self.holder_visual(obs)
+            if min(active["elevated_near_pixels"],holder["elevated_near_pixels"])<32:
+                return False
+            self.warn_grasp("Holder drift with strong bilateral evidence",
+                            travel_m=travel,active=active,holder=holder)
         return (self.partner_intent_ok(obs) and
                 np.max(abs(np.asarray(obs["controller_target"][j,:6])-self.holder_reference))<=.02 and
-                np.linalg.norm(pose[:2]-self.original_start[j,:2])<=.035 and
                 abs(pose[2]-self.original_start[j,2])<=.018 and rotation_wxyz(pose[3:])[2,2]>=.995)
 
     def status(self,obs):
@@ -174,9 +201,12 @@ class SecondGrasp(FirstGrasp):
         status=super().status(obs)
         if status=="success":
             self.holder_evidence=self.holder_visual(obs)
-            if not self.holder_stationary(obs) or not self.holder_ok(self.holder_evidence):
-                self.fail("First grasp or holder pose lost at bilateral verification")
+            if not self.holder_stationary(obs):
+                self.fail("Holder pose, intent or target outside bilateral limits")
                 return "failure"
+            if not self.holder_ok(self.holder_evidence):
+                self.warn_grasp("Weak holder evidence at handoff",robot=self.holder,
+                                evidence=self.holder_evidence)
         return status
 
     def __call__(self,obs):
@@ -188,7 +218,9 @@ class SecondGrasp(FirstGrasp):
         self.holder_evidence=self.holder_visual(obs)
         self.holder_bad=0 if self.holder_ok(self.holder_evidence) else self.holder_bad+1
         if self.holder_bad>=20:
-            self.fail("First grasp visual proxy absent for 20 frames"); return a
+            if self.aligning or not np.all(obs["gripper_close_command"]):
+                self.fail("First grasp visual proxy absent for 20 frames"); return a
+            self.warn_grasp("Weak holder evidence after closure",robot=j,evidence=self.holder_evidence)
         if not self.aligning:
             a=super().__call__(obs)
             # Zero commands hold the first holder's existing targets, including grip.
