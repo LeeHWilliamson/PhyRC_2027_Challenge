@@ -23,7 +23,6 @@ class SimpleInsertion(ManualHeightInsertion):
         self.roll_best=None
         self.roll_cursor=0
         self.roll_side=0
-        self.roll_changed=False
         self.coverage_good=0
         self.result["width_target_m"]=float(np.ptp(self.hl[:,0])+.04)
 
@@ -118,7 +117,9 @@ class SimpleInsertion(ManualHeightInsertion):
         elif self.phase=="simple_settle":
             a=self.base_commands(obs,self.base_goal,.04)
             speed=max(np.linalg.norm(np.asarray(obs["base_twist_world"])[:,:2],axis=1))
-            if self.n>=15 and speed<.015:
+            roll_settled=(max(abs(ctl[:,4]-q[:,10]))<np.deg2rad(3) and
+                          max(abs(np.asarray(obs["joint_velocity"])[:,10]))<.05)
+            if self.n>=15 and speed<.015 and roll_settled:
                 self.begin_roll(obs); return np.zeros_like(a)
             if self.n>=60:
                 self.fail("Base failed to settle"); return np.zeros_like(a)
