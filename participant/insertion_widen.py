@@ -101,12 +101,14 @@ class InsertionWiden(FormationTurn):
             q[:,3]+=a[:,3]*1.54*dt
             q[:,10]+=a[:,7]*5.5*dt
             q[:,8]+=a[:,5]*5.5*dt
+            q[:,9]+=a[:,6]*5.5*dt
             if getattr(self,"dense_sweep",False) and not prospective:
                 # Existing integrated setpoints may still be moving after zero action.
                 ctl=np.asarray(obs["controller_target"],float)
                 q[:,3]+=(ctl[:,0]-q0[:,3])*min(1.,dt/.075)
                 q[:,10]+=(ctl[:,4]-q0[:,10])*min(1.,dt/.075)
                 q[:,8]+=(ctl[:,2]-q0[:,8])*min(1.,dt/.075)
+                q[:,9]+=(ctl[:,3]-q0[:,9])*min(1.,dt/.075)
             if np.any(q[:,4:8]<0): return False
             future=dict(obs,joint_position=q,base_pose_world=poses.copy())
             for i in (0,1):
