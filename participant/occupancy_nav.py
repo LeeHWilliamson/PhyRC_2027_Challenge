@@ -23,6 +23,7 @@ class Grid:
         self.wrist_filtered=0
         self.robot_geometry=None
         self.fabric_mask_fn=None
+        self.include_fabric_obstacles=False
         self.fabric_boundary_counts={}
 
     def cell(self,p):
@@ -108,7 +109,7 @@ class Grid:
             confident=blue_mask(rgb)|gold_mask(rgb)
             expanded=confident if self.fabric_mask_fn is None else self.fabric_mask_fn(rgb,z,valid)
             self.fabric_boundary_counts[k]=int(np.count_nonzero((expanded & ~confident)[v,u]))
-            fabric=expanded[v,u]
+            fabric=expanded[v,u] if not self.include_fabric_obstacles else np.zeros(len(v),bool)
             robot=self.robot_mask(p,obs,prepared)
             if self.local_height_aware and self.robot_geometry is None:
                 wrist=np.zeros(len(p),bool)
