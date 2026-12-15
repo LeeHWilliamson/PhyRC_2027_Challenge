@@ -57,7 +57,8 @@ def passage_summary(baseline, history):
         last=[r["hands"][j] for r in history[-3:]]
         state="uncertain"
         distal=initial.get("state")=="distal"
-        if distal and len(last)==3 and all(r["state"]=="proximal" for r in last):
+        if (distal and initial.get("fitted_axis") and len(last)==3
+                and all(r["state"]=="proximal" and r.get("fitted_axis") for r in last)):
             state="probable_passage"
         elif (distal and initial.get("fitted_axis") and len(last)==3
               and all(r["state"]=="distal" and r.get("fitted_axis")
