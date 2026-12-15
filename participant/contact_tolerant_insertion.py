@@ -122,6 +122,10 @@ class ContactTolerantInsertion(ClearanceInsertion):
         self.result["prospective_clearance_passed"]=True
         BilateralInsertion.start_advance(self,obs)
 
+    def status(self,obs):
+        status=super().status(obs)
+        return "unverified" if status=="success" else status
+
     def diagnostics(self,obs):
         out=super().diagnostics(obs)
         out["hand_contact_advisories"]=self.hand_advisories
