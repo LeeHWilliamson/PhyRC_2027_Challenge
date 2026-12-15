@@ -126,6 +126,29 @@ class ContactTolerantInsertion(ClearanceInsertion):
         status=super().status(obs)
         return "unverified" if status=="success" else status
 
+    def fail(self,reason):
+        # An optional clearance correction may be blocked after the live
+        # map changes. Stop that motion, remeasure height, then try insertion.
+        if getattr(self,"phase",None)=="clearance_move" and reason in ("Clearance correction did not settle","Observed obstruction during clearance correction"):
+            self.clearance_attempts=12
+            self.warn("Optional clearance movement abandoned",detail=reason)
+            self.change("correction_abandoned")
+            return
+        super().fail(reason)
+
+    def __call__(self,obs):
+        if self.phase=="correction_abandoned":
+            self.total+=1; self.n+=1
+            a=np.zeros((2,9),np.float32)
+            if not self.guard(obs): return a
+            speed=max(np.linalg.norm(np.asarray(obs["base_twist_world"])[:,:2],axis=1))
+            if speed<.015:
+                self.begin_height(obs)
+            elif self.n>=60:
+                super().fail("Base failed to settle after correction")
+            return a
+        return super().__call__(obs)
+
     def diagnostics(self,obs):
         out=super().diagnostics(obs)
         out["hand_contact_advisories"]=self.hand_advisories
