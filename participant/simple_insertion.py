@@ -24,15 +24,47 @@ class SimpleInsertion(ManualHeightInsertion):
         self.roll_cursor=0
         self.roll_side=0
         self.coverage_good=0
+        self.realignments=0
+        self.after_realign=False
+        self.result["lateral_center_tolerance_m"]=.02
+        self.result["grasp_outboard_target_m"]=.08
         self.result["width_target_m"]=float(np.ptp(self.hl[:,0])+.04)
 
-    def coverage(self,m):
-        if m is None: return False
+    def lateral_metrics(self,m):
+        if m is None: return None
         lo,hi=m["bounds_m"]
-        # Small outer-edge shortfall is acceptable for deformable fabric.
-        return bool(m["width_m"]>=self.result["width_target_m"] and
-                    lo<=self.hl[0,0]+.01 and hi>=self.hl[1,0]-.01 and
+        grasp=np.asarray(m["grasp_local_m"])[self.side_order,0]
+        outboard=np.array([self.hl[0,0]-grasp[0],grasp[1]-self.hl[1,0]])
+        edge=np.array([self.hl[0,0]-lo,hi-self.hl[1,0]])
+        return dict(center_m=m["center_m"],width_m=m["width_m"],
+                    grasp_outboard_m=outboard.tolist(),hem_outboard_m=edge.tolist())
+
+    def coverage(self,m):
+        v=self.lateral_metrics(m)
+        return bool(v is not None and abs(v["center_m"])<=.02 and
+                    v["width_m"]>=self.result["width_target_m"] and
+                    min(v["hem_outboard_m"])>=0. and
+                    min(v["grasp_outboard_m"])>=.08 and
                     all(s is not None for s in m["sides"]))
+
+    def start_advance(self,obs):
+        # Mandatory fresh recheck after wrist and height changes. One bounded
+        # correction pass, then fail rather than push with inadequate clearance.
+        m=self.observe_rim(obs)
+        self.result["pre_advance_lateral"]=self.lateral_metrics(m)
+        if not self.coverage(m):
+            self.result["vertical_alignment_verified"]=False
+            if self.realignments>=1:
+                self.fail("Required lateral clearance not attained before insertion")
+                return
+            self.realignments+=1
+            self.after_realign=True
+            self.coverage_good=0
+            self.hold_here(obs)
+            self.warn("Rechecking lateral alignment after height",metrics=self.latest)
+            self.change("lateral")
+            return
+        super().start_advance(obs)
 
     def usable(self,m):
         return m is not None and all(s is not None and s["height_m"]>=.045 for s in m["sides"])
@@ -95,14 +127,19 @@ class SimpleInsertion(ManualHeightInsertion):
                 m=self.observe_rim(obs)
                 self.coverage_good=self.coverage_good+1 if self.coverage(m) else 0
                 if m is not None:
-                    lo,hi=m["bounds_m"]
-                    # Move only the deficient side outward, no demand for
-                    # perfect centering or shrinking an already usable span.
-                    delta=np.array([min(0.,self.hl[0,0]-.02-lo),
-                                    max(0.,self.hl[1,0]+.02-hi)])
-                    deficit=max(0.,self.result["width_target_m"]-m["width_m"])
-                    delta[0]=min(delta[0],-deficit/2.)
-                    delta[1]=max(delta[1],deficit/2.)
+                    v=self.lateral_metrics(m)
+                    # Shared translation centers the opening; independent
+                    # outward corrections ensure neither rigid grasp is too
+                    # close to its own hand. Never shrink a sufficient span
+                    # except as part of a shared centering translation.
+                    center=-v["center_m"]
+                    deficit=max(0.,self.result["width_target_m"]-v["width_m"])
+                    delta=np.array([center-deficit/2.,center+deficit/2.])
+                    g=np.asarray(v["grasp_outboard_m"])
+                    e=np.asarray(v["hem_outboard_m"])
+                    delta[0]=min(delta[0],g[0]-.085,e[0]-.005)
+                    delta[1]=max(delta[1],.085-g[1],.005-e[1])
+                    self.result["lateral_measurement"]=v
                     if self.coverage(m): delta[:]=0.
                     for j,i in enumerate(self.side_order):
                         offset=(p[i,:2]-self.base_start[i,:2])@self.R[0,:2]
@@ -111,7 +148,7 @@ class SimpleInsertion(ManualHeightInsertion):
                     self.base_goal=p[:,:2].copy()
             if self.coverage_good>=3 or self.n>=240:
                 if self.coverage_good<3: self.warn("Lateral coverage incomplete; continue",metrics=self.latest)
-                self.milestones.append(dict(step=self.total,phase="lateral",metrics=self.latest))
+                self.milestones.append(dict(step=self.total,phase="lateral",metrics=self.latest,clearance=self.lateral_metrics(self.latest)))
                 self.hold_here(obs); self.change("simple_settle"); return a
             a=self.base_commands(obs,self.base_goal,.08)
         elif self.phase=="simple_settle":
@@ -120,7 +157,11 @@ class SimpleInsertion(ManualHeightInsertion):
             roll_settled=(max(abs(ctl[:,4]-q[:,10]))<np.deg2rad(3) and
                           max(abs(np.asarray(obs["joint_velocity"])[:,10]))<.05)
             if self.n>=15 and speed<.015 and roll_settled:
-                self.begin_roll(obs); return np.zeros_like(a)
+                if self.after_realign:
+                    self.begin_height(obs)
+                else:
+                    self.begin_roll(obs)
+                return np.zeros_like(a)
             if self.n>=60:
                 self.fail("Base failed to settle"); return np.zeros_like(a)
         else:
