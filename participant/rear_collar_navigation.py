@@ -22,7 +22,19 @@ class RearCollarNavigation(RearCollarLift):
         self.nav=NavigationGrid(self.center,half=3.)
         self.nav.robot_geometry=self.mask
         self.nav.fabric_mask_fn=self.grid.fabric_mask_fn
+        self.nav.include_fabric_obstacles=True
         self.change("nav_retract")
+
+    def refresh(self,obs):
+        # Keep cloth in rigid sweep evidence only during travel/turning.
+        self.grid.include_fabric_obstacles=self.phase in ("nav_raise","nav_route","face_human","wrist_neutral")
+        super().refresh(obs)
+        if self.grid.include_fabric_obstacles:
+            # Parent dressing refresh removes reobserved fabric from memory.
+            # Reinsert current supported points for the travel sweep.
+            self.memory.update(self.grid.obstacle_points,self.grid.obstacle_sources,
+                np.asarray(obs["base_pose_world"]),self.total,np.asarray(obs["rgb"]))
+            self.points,self.sources,self.source_steps,self.persistent,self.memory_rows=self.memory.arrays()
 
     def map_nav(self,obs):
         # Preserve observed stationary obstacles for this short repositioning.
@@ -71,6 +83,10 @@ class RearCollarNavigation(RearCollarLift):
         a=np.zeros((2,9),np.float32)
         if self.status(obs)!="running": return a
         if self.phase not in ("nav_retract","nav_raise","nav_route"):
+            if self.phase=="locate" and self.grid.include_fabric_obstacles:
+                self.grid.include_fabric_obstacles=False
+                self.memory.rows.clear()
+                self.refresh(obs)
             return super().__call__(obs)
         self.total+=1; self.n+=1; self.nav_ticks+=1
         i=self.helper
