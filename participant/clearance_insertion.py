@@ -4,6 +4,7 @@ from simple_insertion import SimpleInsertion
 from bilateral_insertion import BilateralInsertion
 from geometry import rotation_wxyz
 from entry_geometry import hand_shapes
+from dressing_collision import DISTAL
 
 class ClearanceInsertion(SimpleInsertion):
     def initialize(self,obs):
@@ -28,7 +29,37 @@ class ClearanceInsertion(SimpleInsertion):
         self.hold_here(obs)
         self.change("clearance_plan")
 
+    def hand_envelope_check(self,obs,offset,distance):
+        # Conservative lateral separation of complete distal link boxes
+        # from public-observation hand envelopes throughout straight travel.
+        # A lateral separating plane is sufficient, not necessary.
+        poses=np.asarray(obs["base_pose_world"],float)
+        q=np.asarray(obs["joint_position"],float)
+        for j,i in enumerate(self.side_order):
+            i=int(i)
+            shape=self.hand_envelopes[j]
+            hand_center=np.asarray(shape["center_world_m"],float)
+            radius=float(shape["lateral_radius_m"])
+            hx=float((hand_center-self.origin)@self.R[0])
+            t=self.physical.transforms(q[i])
+            rot=rotation_wxyz(poses[i,3:])
+            for link,name,lo,hi in self.physical.boxes:
+                if name not in DISTAL: continue
+                vertices=np.array([[x,y,z] for x in (lo[0],hi[0])
+                    for y in (lo[1],hi[1]) for z in (lo[2],hi[2])])
+                world=(vertices@t[link][:3,:3].T+t[link][:3,3])@rot.T+poses[i,:3]
+                world[:,:2]+=offset[i]
+                x=(world-self.origin)@self.R[0]
+                # Horizontal forward is orthogonal to lateral axis.
+                clearance=(hx-radius-float(x.max())) if j==0 else (float(x.min())-hx-radius)
+                if clearance<.012:
+                    return False,dict(robot=i,component=name,kind="hand_envelope_lateral",
+                        clearance_m=clearance,required_m=.012,hand_radius_m=radius)
+        return True,None
+
     def prospective(self,obs,offset,distance):
+        clear,block=self.hand_envelope_check(obs,offset,distance)
+        if not clear: return False,block
         poses=np.asarray(obs["base_pose_world"],float)
         a=np.zeros((2,9),np.float32)
         for i in (0,1):
@@ -65,7 +96,25 @@ class ClearanceInsertion(SimpleInsertion):
         distance=float(np.clip(gap+.08,.05,.40))
         # Include 1 cm braking/settling allowance in the virtual path.
         distance+=.01
-        record=dict(step=self.total,distance_m=distance,candidates=[])
+        # Fit current public hand observations when available. Occlusion
+        # falls back to a documented provisional radius around the cached
+        # public hand center, not an assertion of measured free space.
+        shapes=hand_shapes(obs,self.matrix,self.hfov,self.rim_model,self.hands)
+        by_side={h["side"]:h for h in shapes}
+        self.hand_envelopes=[]
+        for h in sorted(self.hands["hands"],key=lambda h:h["side"]):
+            shape=by_side.get(h["side"])
+            if shape is None:
+                envelope=dict(center_world_m=h["center_world_m"],lateral_radius_m=.05,
+                              source="provisional_radius_prior")
+            else:
+                basis=np.asarray(shape["basis"],float)
+                radii=np.asarray(shape["radii_m"],float)
+                radius=float(np.linalg.norm((self.R[0]@basis)*radii))
+                envelope=dict(center_world_m=shape["center_world_m"],
+                              lateral_radius_m=max(.05,radius),source="visible_fit_with_radius_floor")
+            self.hand_envelopes.append(envelope)
+        record=dict(step=self.total,distance_m=distance,candidates=[],hand_envelopes=self.hand_envelopes)
         self.clearance_plans.append(record)
         zero=np.zeros((2,2))
         ok,hit=self.prospective(obs,zero,distance)
