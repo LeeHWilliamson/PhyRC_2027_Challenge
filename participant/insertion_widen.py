@@ -89,16 +89,18 @@ class InsertionWiden(FormationTurn):
             if bad: self.fail(why); return False
         return True
 
-    def sweep(self,obs,a):
+    def sweep(self,obs,a,*,horizons=None,base_offset=None,prospective=False):
         q0=np.asarray(obs["joint_position"],float)
-        poses=np.asarray(obs["base_pose_world"],float)
+        poses=np.asarray(obs["base_pose_world"],float).copy()
+        if base_offset is not None: poses[:,:2]+=base_offset
         contact=None
-        for dt in (np.linspace(0.,.15,7) if getattr(self,"dense_sweep",False) else (0.,.075,.15)):
+        times=horizons if horizons is not None else (np.linspace(0.,.15,7) if getattr(self,"dense_sweep",False) else (0.,.075,.15))
+        for dt in times:
             q=q0.copy()
             q[:,4:8]+=a[:,4,None]*1.21*dt/4
             q[:,3]+=a[:,3]*1.54*dt
             q[:,10]+=a[:,7]*5.5*dt
-            if getattr(self,"dense_sweep",False):
+            if getattr(self,"dense_sweep",False) and not prospective:
                 # Existing integrated setpoints may still be moving after zero action.
                 ctl=np.asarray(obs["controller_target"],float)
                 q[:,3]+=(ctl[:,0]-q0[:,3])*min(1.,dt/.075)
@@ -122,15 +124,15 @@ class InsertionWiden(FormationTurn):
                     if getattr(self,"dressing_collision_enabled",False) and name in DISTAL and np.any(hit):
                         ids=np.flatnonzero(hit)
                         precise=distal_hits(self.points[ids],self.physical,future,i,name)
-                        if getattr(self,'diagnose_distal_margin',False):
+                        if getattr(self,'diagnose_distal_margin',False) and not prospective:
                             raw=distal_hits(self.points[ids],self.physical,future,i,name,margin=0.)
                             self.distal_margin_only_count+=int(np.count_nonzero(precise & ~raw))
                             if np.any(precise) and len(self.distal_margin_events)<100:
                                 self.distal_margin_events.append(dict(step=self.total,robot=i,component=name,horizon_s=float(dt),margin_only=int(np.count_nonzero(precise & ~raw)),unpadded=int(np.count_nonzero(raw)),sources=self.sources[ids[precise]][:20].tolist()))
                         rejected=ids[~precise]
                         hit[rejected]=False
-                        self.narrow_phase_rejections+=len(rejected)
-                        if len(rejected) and len(self.narrow_phase_events)<100:
+                        if not prospective: self.narrow_phase_rejections+=len(rejected)
+                        if not prospective and len(rejected) and len(self.narrow_phase_events)<100:
                             self.narrow_phase_events.append(dict(step=self.total,robot=i,component=name,
                                 horizon_s=float(dt),sources=self.sources[rejected][:20].tolist(),
                                 points_world_m=self.points[rejected][:20].tolist()))
@@ -143,7 +145,7 @@ class InsertionWiden(FormationTurn):
                             if evidence is None: continue
                             hit[j]=False
                             key=(self.total,i,name,tuple(self.sources[j]),int(self.source_steps[j]))
-                            if key not in self.contact_keys:
+                            if not prospective and key not in self.contact_keys:
                                 self.contact_keys.add(key)
                                 self.contact_count+=1
                                 self.contact_events.append(dict(step=self.total,robot=i,component=name,
