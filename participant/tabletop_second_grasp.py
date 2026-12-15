@@ -16,6 +16,7 @@ class SecondGrasp(FirstGrasp):
         self.holder_reference=None
         self.holder_bad=0
         self.alignment_steps=0
+        self.realignments=0
         self.holder_evidence=None
         self.partner_sweep_rejection=None
 
@@ -38,12 +39,16 @@ class SecondGrasp(FirstGrasp):
         # Gap and intent alone cannot establish retention.
         return e["closed"] and e["elevated_near_pixels"]>=8
 
-    def choose_target(self,obs):
+    def supported_near(self,points,xy):
+        # Same blue-fabric support test for planned and measured hover locations.
+        near=points[np.linalg.norm(points[:,:2]-xy,axis=1)<.045]
+        return near[(near[:,2]>=self.holder_floor-.005)&(near[:,2]<=self.holder_floor+.065)]
+
+    def choose_target(self,obs,p):
         i=self.robot; j=self.holder
         _,mid,_=self.measure(obs,i)
         _,held,_=self.measure(obs,j)
         pose=obs["base_pose_world"][i]
-        p=self.cloth_world(obs)
         if len(p)<100: raise ValueError("Insufficient visible blue fabric")
         candidates=[]
         for cam in (0,1):
@@ -55,9 +60,7 @@ class SecondGrasp(FirstGrasp):
             inward=np.asarray(h["inward_normal_world_xy"])
             for sign in (-1,1):
                 target=c+np.r_[sign*t*(h["length_m"]/2-self.inset)+inward*self.inward,0.]
-                near=p[np.linalg.norm(p[:,:2]-target[:2],axis=1)<.045]
-                # Prefer genuinely supported blue cloth, not the lifted fold.
-                near=near[(near[:,2]>=self.holder_floor-.005)&(near[:,2]<=self.holder_floor+.065)]
+                near=self.supported_near(p,target[:2])
                 if len(near)<8: continue
                 target[2]=np.median(near[:,2])
                 sep=float(np.linalg.norm(target[:2]-held[:2]))
@@ -69,10 +72,57 @@ class SecondGrasp(FirstGrasp):
                 candidates.append((score,target,h,sep,arm,len(near)))
         if not candidates: raise ValueError("No confident reachable supported opposite hem target")
         score,target,h,sep,arm,count=max(candidates,key=lambda x:x[0])
-        self.result.update(hem=h,opposite_target_separation_m=sep,
+        return target,dict(hem=h,opposite_target_separation_m=sep,
             candidate_count=len(candidates),target_support_points=count,
             predicted_hover_arm_m=arm)
-        return target
+
+    def finish_hover(self,obs,mid):
+        """Keep the measured hover unless local fabric support is lost."""
+        i=self.robot
+        p=self.cloth_world(obs)
+        near=self.supported_near(p,mid[:2])
+        check=dict(hover_xy_m=mid[:2].tolist(),local_support_points=len(near),
+                   planned_xy_m=self.targets[i][:2].tolist(),
+                   planned_camera=self.result["hem"]["robot"],
+                   holder=self.holder_evidence)
+        self.result.setdefault("hover_checks",[]).append(check)
+        # A different camera or endpoint can win on remeasurement. Keep this
+        # proposal separate from the active target, even if no fit is possible.
+        try:
+            new,info=self.choose_target(obs,p)
+        except ValueError as exc:
+            new=None
+            check["recheck_error"]=str(exc)
+        else:
+            delta=new[:2]-self.targets[i][:2]
+            check.update(proposed_world_m=new.tolist(),camera=info["hem"]["robot"],
+                         delta_xy_m=delta.tolist(),shift_m=float(np.linalg.norm(delta)),
+                         proposed_support_points=info["target_support_points"])
+
+        if len(near)<8:
+            if new is None or self.realignments:
+                check["decision"]="unsupported"
+                self.fail("Insufficient supported fabric at second gripper hover")
+                return
+            # One recovery through the usual guarded raise/align/extend path.
+            # Do not reset the original base envelope or the holder reference.
+            check["decision"]="realign"
+            self.realignments+=1
+            self.targets[i]=new
+            self.surface[i]=float(new[2])
+            self.result.update(info,targets_world_m=[x.tolist() for x in self.targets])
+            self.reference(obs)
+            self.change("g3_raise")
+            return
+
+        check["local_surface_m"]=float(np.median(near[:,2]))
+        self.surface[i]=check["local_surface_m"]
+        self.start=np.asarray(obs["base_pose_world"],float).copy()
+        self.aligning=False
+        # G2 checks finger clearance, corridor samples, edge reach and table
+        # support before it issues any retraction or descent command.
+        self.initialize_acquisition(obs)
+        check["decision"]="reject_corridor" if self.phase=="failure" else "acquire"
 
     def initialize(self,obs):
         closed=np.asarray(obs["gripper_close_command"]).reshape(2).astype(bool)
@@ -92,9 +142,10 @@ class SecondGrasp(FirstGrasp):
         self.holder_evidence=self.holder_visual(obs)
         if not self.holder_ok(self.holder_evidence):
             self.fail("First grasp not visually confirmed at G3 entry"); return
-        try: target=self.choose_target(obs)
+        try: target,info=self.choose_target(obs,p)
         except ValueError as exc:
             self.fail(str(exc)); return
+        self.result.update(info)
         self.targets=[self.measure(obs,k)[1].copy() for k in (0,1)]
         self.targets[self.robot]=target
         self.surface=[self.holder_floor,self.holder_floor]
@@ -184,17 +235,11 @@ class SecondGrasp(FirstGrasp):
             err=self.surface[i]+self.hover-low
             a[i,3]=bounded_position(err,pending[0],1.54,.045,4.)
             if self.stable.update(self.ready(obs,i) and abs(pending[0])<.012):
-                # Recheck from current public images after moving the second robot.
-                try: new=self.choose_target(obs)
-                except ValueError as exc:
-                    self.fail(str(exc)); return np.zeros_like(a)
-                if np.linalg.norm(new[:2]-self.targets[i][:2])>.025:
-                    self.fail("Opposite grasp target changed during alignment"); return np.zeros_like(a)
-                self.targets[i]=new; self.surface[i]=float(new[2])
-                self.result.update(targets_world_m=[x.tolist() for x in self.targets],surface_m=self.surface)
-                self.start=np.asarray(obs["base_pose_world"],float).copy()
-                self.aligning=False
-                self.initialize_acquisition(obs)
+                # Wait through brief occlusions under the existing 20-frame
+                # holder-loss guard. Never start acquisition on absent evidence.
+                if self.holder_bad:
+                    return np.zeros_like(a)
+                self.finish_hover(obs,mid)
                 return np.zeros_like(a)
         if not self.partner_clear(obs,a):
             self.fail("Predicted moving component overlaps first holder"); return np.zeros_like(a)

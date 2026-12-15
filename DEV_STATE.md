@@ -408,3 +408,13 @@ Added opt-in evidence output to garment_opening.py (8196b51); original callers r
 
 ### G9 entry geometry v2 (offline, untested)
 V1 user report: cyan 82 voxels both heads, magenta 17 voxels camera 4 only; both fitted hand axes ~82 degrees from rim normal, neither has sampled clear centers. V2 commits 076e659 and 09e35f5 fuse same-episode static hand samples across approach frames, 5 mm voxel deduplication, 18 mm neighbor support and 25 degree axis agreement filter; report contributing frames and per-camera raw proposal pixel counts. Optional bilateral size floor (90% of stronger hand radii) only for weaker evidence; raw radii retained, no copied pose. Disable via --no-bilateral-prior. Expanded plot bounds include projected hand silhouettes; grazing axis fallback explicitly labeled orthogonal only, not a valid insertion target. Adds second projection along mean observed hand axis, corridor covers rim depth extent plus 60 mm, sampled free-space only; output aperture_comparison.png and aperture_hand_approach.png, approach_geometry.npz, report.hand_approach. Both views still convex outer approximations, no guaranteed clearance, no controller changes. No local execution by assistant. Repeat v1 command with fresh output entry_geometry_v2; compare same G7 reference across G8/G9a/G9b public snapshots. Do not interpret raw candidate count as a physical insertion certificate.
+
+### G3 second hover · 2026-12-15
+
+Cloud seed 47 on fb7c52b settled through G2 and stopped before G3 acquisition. Camera 1 to 0 reselection changed proposed XY by 28.1 mm. The trace has no raw RGB-D to establish actual local support. G3 now records hover_checks (planned and proposed targets, cameras, XY delta, support and decision). With current first-holder evidence and at least eight supported blue samples within 45 mm of the measured hover midpoint, use local median height and start normal G2 corridor, reach and table checks. A missing or changed global proposal alone never rejects a supported hover. Only missing local support permits one guarded realignment to a valid alternative. No collision or retention guards removed.
+
+Offline checks passed (53 unittest cases and baseline package smoke). Simulator validation pending. Repeat the same precontact trial on the updated branch with a new output directory:
+```bash
+./run.sh python /project/dev_tools/stage_runner.py --controller /project/participant/policy.py --seeds 47 --repeats 1 --steps 18000 --settle-steps 0 --output /output/experiments/cloud_continuous_47_v2 --log-every 40 --debug-views --debug-size 512 --save-success --save-failure
+```
+Inspect hover_checks while in second_grasp and the settled G3 event. A successful transition alone does not establish physical grasp quality.
