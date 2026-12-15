@@ -122,6 +122,11 @@ class InsertionWiden(FormationTurn):
                     if getattr(self,"dressing_collision_enabled",False) and name in DISTAL and np.any(hit):
                         ids=np.flatnonzero(hit)
                         precise=distal_hits(self.points[ids],self.physical,future,i,name)
+                        if getattr(self,'diagnose_distal_margin',False):
+                            raw=distal_hits(self.points[ids],self.physical,future,i,name,margin=0.)
+                            self.distal_margin_only_count+=int(np.count_nonzero(precise & ~raw))
+                            if np.any(precise) and len(self.distal_margin_events)<100:
+                                self.distal_margin_events.append(dict(step=self.total,robot=i,component=name,horizon_s=float(dt),margin_only=int(np.count_nonzero(precise & ~raw)),unpadded=int(np.count_nonzero(raw)),sources=self.sources[ids[precise]][:20].tolist()))
                         rejected=ids[~precise]
                         hit[rejected]=False
                         self.narrow_phase_rejections+=len(rejected)
