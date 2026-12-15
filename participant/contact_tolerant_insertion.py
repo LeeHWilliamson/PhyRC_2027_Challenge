@@ -9,6 +9,7 @@ from dressing_collision import DISTAL
 from geometry import rotation_wxyz
 
 class ContactTolerantInsertion(ClearanceInsertion):
+    best_effort_dressing=True
     def initialize(self,obs):
         self.hand_advisories=[]
         self.hand_advisory_keys=set()
@@ -117,9 +118,8 @@ class ContactTolerantInsertion(ClearanceInsertion):
         ok,hit=self.prospective(obs,np.zeros((2,2)),distance)
         record["forward_hard_obstacle"]=hit
         if not ok:
-            self.last_collision=hit
-            self.fail("Non-hand obstruction on prospective insertion path"); return
-        self.result["prospective_clearance_passed"]=True
+            self.warn("Full prospective path blocked; advance only while live sweep is clear",collision=hit)
+        self.result["prospective_clearance_passed"]=bool(ok)
         BilateralInsertion.start_advance(self,obs)
 
     def status(self,obs):
@@ -145,7 +145,8 @@ class ContactTolerantInsertion(ClearanceInsertion):
             if speed<.015:
                 self.begin_height(obs)
             elif self.n>=60:
-                super().fail("Base failed to settle after correction")
+                self.warn("Base settle budget exhausted after correction; remeasure attained posture")
+                self.begin_height(obs)
             return a
         return super().__call__(obs)
 
