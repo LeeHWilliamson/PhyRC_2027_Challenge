@@ -163,7 +163,11 @@ class SimpleInsertion(ManualHeightInsertion):
                     self.begin_roll(obs)
                 return np.zeros_like(a)
             if self.n>=60:
-                self.fail("Base failed to settle"); return np.zeros_like(a)
+                if not getattr(self,"best_effort_dressing",False): self.fail("Base failed to settle"); return np.zeros_like(a)
+                self.warn("Base settle budget exhausted; use attained posture")
+                if self.after_realign: self.begin_height(obs)
+                else: self.begin_roll(obs)
+                return np.zeros_like(a)
         else:
             a=self.base_commands(obs,self.base_goal,.04)
             for i in (0,1):
@@ -181,7 +185,8 @@ class SimpleInsertion(ManualHeightInsertion):
                     self.begin_height(obs); return np.zeros_like(a)
                 if self.phase=="simple_restore":
                     if not ready:
-                        self.fail("Wrist restore failed to settle"); return np.zeros_like(a)
+                        if not getattr(self,"best_effort_dressing",False): self.fail("Wrist restore failed to settle"); return np.zeros_like(a)
+                        self.warn("Wrist restore incomplete; use attained orientation")
                     self.warn("Local opening height target incomplete; try mandatory height alignment",metrics=m)
                     self.begin_height(obs); return np.zeros_like(a)
                 if ready and score>self.roll_best[0]:
@@ -198,6 +203,9 @@ class SimpleInsertion(ManualHeightInsertion):
             self.refresh(obs)
             if not self.sweep(obs,a):
                 collision=self.last_collision
+                if getattr(self,"best_effort_dressing",False) and self.phase in ("simple_roll","simple_restore") and self.sweep(obs,np.zeros_like(a)):
+                    self.warn("Optional wrist adjustment blocked; continue",collision=collision)
+                    self.begin_height(obs); return np.zeros_like(a)
                 if self.phase=="lateral" and self.sweep(obs,np.zeros_like(a)):
                     self.warn("Lateral adjustment blocked; continue",collision=collision)
                     self.hold_here(obs); self.change("simple_settle")
