@@ -15,6 +15,7 @@ from tabletop_second_grasp import SecondGrasp
 from tabletop_bilateral_lift import BilateralLift
 from formation_turn import FormationTurn
 from human_approach import HumanApproach
+from human_memory import HumanMemory
 from dressing_alignment import DressingAlignment
 from opening_roll import OpeningRoll
 from insertion_widen import InsertionWiden
@@ -69,6 +70,8 @@ class Sequence:
         self.child = None
         self.outcome = "running"
         self.events = []
+        self.human_memory = HumanMemory(self.params)
+        self.localization_s = 0.
 
     @property
     def phase(self):
@@ -103,6 +106,7 @@ class Sequence:
             details["current_hands"] = child.hands.report()
         return diagnostic_values(dict(events=self.events, phase=self.phase,
             inference_s=self.inference, estimated_budget_s=self.inference+.05*self.ticks,
+            early_human=self.human_memory.report(), early_localization_s=self.localization_s,
             hands=self.params.get("hand_reference"), controller=details))
 
     def __call__(self, obs):
@@ -128,10 +132,23 @@ class Sequence:
                 if (poses.shape != (2,7) or not np.isfinite(poses).all()
                         or np.any(np.linalg.norm(poses[:,3:], axis=1)<1e-6)):
                     return self.fail(f"invalid {key}")
+        # Passive: no extra control ticks, camera commands or planner hints.
+        stage = self.stages[self.index][0]
+        period = {"nav":10,"pregrasp":40,"first_grasp":40,"second_grasp":40,
+                  "lift":40,"turn":10}.get(stage)
+        if period and self.ticks % period == 0 and "rgb" in obs:
+            before = time.perf_counter()
+            self.human_memory.sample(obs,stage,self.ticks)
+            self.localization_s += time.perf_counter()-before
         while True:
             name, factory, cap = self.stages[self.index]
             if self.child is None:
                 self.child = factory(dict(self.params))
+                if isinstance(self.child, HumanApproach):
+                    reference = self.human_memory.consensus()
+                    self.event("early_human", status=reference["status"], views=reference["view_counts"])
+                    if reference["status"] == "provisional":
+                        self.child.early_reference = reference
                 self.event("start")
             child = self.child
             # Match stage_runner: 20 neutral actions, then recheck against
@@ -140,6 +157,9 @@ class Sequence:
                 self.settling += 1
                 return neutral
             status = child.status(obs)
+            if isinstance(child, HumanApproach) and self.actions == 0:
+                self.event("orientation", source=child.result.get("orientation_source","unavailable"),
+                           reasons=child.result.get("entry_reasons",[]))
             if status == "failure":
                 return self.fail(child.result.get("reason", "stage rejected observation"))
             if status == "running" and not self.settling:

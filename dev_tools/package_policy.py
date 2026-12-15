@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1] / "participant"
 MODULES = set("""
 alignment_planner approach_mapping contact_advance controller dressing_alignment dual_tabletop_navigation
 dual_tabletop_pregrasp formation_turn garment_contact garment_opening geometry
-hand_localization hem_perception human_approach human_localization insertion_alignment
+human_memory dressing_collision hand_localization hem_perception human_approach human_localization insertion_alignment
 insertion_widen navigation_telemetry occupancy_nav opening_roll perception pickup_policy
 policy robot_mask_model rolling_pickup tabletop_bilateral_lift tabletop_first_grasp
 tabletop_second_grasp

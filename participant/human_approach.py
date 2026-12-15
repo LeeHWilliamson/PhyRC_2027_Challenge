@@ -81,21 +81,50 @@ class HumanApproach(FormationTurn):
         super().reset()
         self.memory=ClearingObstacleMemory()
         self.hands = OnlineHands()
+        self.early_reference = None
         self.head=None; self.forward=None; self.keepout=None
         self.localization_history=[]; self.last_localization=-100
 
     def estimate(self,obs):
         r=localize(obs,self.matrix,self.hfov,self.human_model)
-        if self.track_hands and self.total % 40 == 0:
-            self.hands.observe(self.total, r)
         candidates=[{k:v for k,v in x.items() if not k.endswith("_indices")} for x in r["candidates"]]
         self.localization_history.append(dict(step=self.total,candidates=candidates,
                                               geometry_hold=r["geometry_hold"]))
+        entry=self.last_localization<0
         self.last_localization=self.total
-        if r["geometry_hold"] or len(candidates)!=1: return None
-        o=candidates[0]["orientation"]
-        if o["status"]!="provisional": return None
-        return np.asarray(o["head_proxy_world_m"])[:2],np.asarray(o["forward_xy"])
+        valid=[c["orientation"] for c in candidates if c["orientation"]["status"]=="provisional"]
+        live=valid[0] if len(valid)==1 else None
+        if entry:
+            self.result.update(entry_candidates=len(candidates),entry_orientations=len(valid),
+                entry_geometry_hold=r["geometry_hold"],
+                entry_reasons=[c["orientation"]["reason"] for c in candidates])
+            if r["geometry_hold"] or len(valid)>1:
+                return None
+            ref=self.early_reference
+            if live is not None and ref is not None:
+                shift=float(np.linalg.norm(np.subtract(live["head_proxy_world_m"],ref["head_proxy_world_m"])))
+                angle=float(np.degrees(np.arccos(np.clip(np.dot(live["forward_xy"],ref["forward_xy"]),-1,1))))
+                self.result.update(entry_shift_m=shift,entry_angle_deg=angle)
+                if shift>.25 or angle>35:
+                    self.result["entry_conflict"]=True
+                    return None
+            if live is None and ref is None:
+                return None
+            # Keep the established G7 path for a clear, unambiguous current view.
+            # Reject multiple raw candidates without independent corroboration.
+            if len(candidates)>1 and ref is None:
+                return None
+            selected=live if live is not None else ref
+            self.result["orientation_source"]="live" if live is not None else "early_consensus"
+            if self.track_hands:
+                self.hands.head=np.array(selected["head_proxy_world_m"],float)
+                self.hands.forward=np.array(selected["forward_xy"],float)
+        else:
+            selected=live if not r["geometry_hold"] and len(candidates)==1 else None
+        if self.track_hands and self.total % 40 == 0:
+            self.hands.observe(self.total,r)
+        if selected is None: return None
+        return np.asarray(selected["head_proxy_world_m"])[:2],np.asarray(selected["forward_xy"])
 
     def initialize(self,obs):
         m,local,counts=self.measure(obs)
@@ -112,7 +141,8 @@ class HumanApproach(FormationTurn):
         self.m0=m.copy()
         estimate=self.estimate(obs)
         if estimate is None:
-            self.fail("No unique provisional human orientation"); return
+            self.fail("Live human orientation conflicts with earlier observations"
+                      if self.result.get("entry_conflict") else "No unique provisional human orientation"); return
         self.head,self.forward=estimate
         span_axis=(m[1,:2]-m[0,:2])/self.span
         alignment=float(np.degrees(np.arcsin(np.clip(abs(span_axis@self.forward),0,1))))
