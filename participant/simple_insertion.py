@@ -89,6 +89,8 @@ class SimpleInsertion(ManualHeightInsertion):
             self.result["wrist_search_skipped"]=True
             self.begin_height(obs)
             return
+        self.roll_candidates=[]
+        self.roll_cursor=0
         self.roll_reference=np.asarray(obs["joint_position"],float)[:,10].copy()
         self.roll_target=self.roll_reference.copy()
         self.roll_best=(self.roll_score(m),self.roll_reference.copy())
@@ -106,7 +108,12 @@ class SimpleInsertion(ManualHeightInsertion):
         if not self.roll_candidates:
             self.warn("No wrist candidates; try height alignment")
             self.begin_height(obs); return
+        if getattr(self,"best_effort_dressing",False):
+            self.roll_candidates=self.roll_candidates[:2]
+            self.result.setdefault("wrist_search_attempts",[]).append(dict(step=self.total,baseline_score=self.roll_best[0],baseline_deg=np.degrees(self.roll_reference).tolist(),candidate_count=len(self.roll_candidates)))
         self.roll_target=self.roll_candidates[0].copy()
+        self.roll_progress_best=float("inf")
+        self.roll_progress_step=0
         self.change("simple_roll")
 
     def __call__(self,obs):
@@ -175,12 +182,18 @@ class SimpleInsertion(ManualHeightInsertion):
             ready=(max(abs(self.roll_target-q[:,10]))<np.deg2rad(3) and
                    max(abs(ctl[:,4]-q[:,10]))<np.deg2rad(3) and
                    max(abs(np.asarray(obs["joint_velocity"])[:,10]))<.05)
-            if self.stable.update(ready) or self.n>=120:
-                if not ready: self.warn("Wrist candidate failed to settle")
+            fast=getattr(self,"best_effort_dressing",False)
+            error=float(max(abs(self.roll_target-q[:,10])))
+            if error<getattr(self,"roll_progress_best",float("inf"))-np.deg2rad(.5):
+                self.roll_progress_best=error
+                self.roll_progress_step=self.n
+            stalled=fast and not ready and self.n>=15 and self.n-self.roll_progress_step>=15
+            if self.stable.update(ready) or self.n>=(40 if fast else 120) or stalled:
+                if not ready: self.warn("Wrist candidate failed to settle",stalled=bool(stalled),target_error_deg=float(np.degrees(error)))
                 m=self.observe_rim(obs)
                 score=self.roll_score(m)
                 self.roll_samples.append(dict(step=self.total,roll_deg=np.degrees(q[:,10]).tolist(),score=score,metrics=m,settled=bool(ready)))
-                if ready and self.usable(m):
+                if (ready or fast) and self.usable(m):
                     self.result["wrist_search_early_exit"]=True
                     self.begin_height(obs); return np.zeros_like(a)
                 if self.phase=="simple_restore":
@@ -189,14 +202,20 @@ class SimpleInsertion(ManualHeightInsertion):
                         self.warn("Wrist restore incomplete; use attained orientation")
                     self.warn("Local opening height target incomplete; try mandatory height alignment",metrics=m)
                     self.begin_height(obs); return np.zeros_like(a)
-                if ready and score>self.roll_best[0]:
+                if (ready or fast) and score>self.roll_best[0]:
                     self.roll_best=(score,q[:,10].copy())
                 self.roll_cursor+=1
+                self.roll_progress_best=float("inf")
+                self.roll_progress_step=0
                 if self.roll_cursor<len(self.roll_candidates):
                     self.roll_target=self.roll_candidates[self.roll_cursor].copy()
                     self.change("simple_roll")
                 else:
                     self.roll_target=self.roll_best[1].copy()
+                    if fast:
+                        self.result["wrist_best_observed"]=dict(score=self.roll_best[0],roll_deg=np.degrees(self.roll_target).tolist())
+                        if max(abs(self.roll_target-q[:,10]))<np.deg2rad(3) and ready:
+                            self.begin_height(obs); return np.zeros_like(a)
                     self.change("simple_restore")
                 return np.zeros_like(a)
         if not self.sweep(obs,a):
