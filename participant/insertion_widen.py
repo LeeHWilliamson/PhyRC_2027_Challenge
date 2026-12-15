@@ -140,7 +140,8 @@ class InsertionWiden(FormationTurn):
                             self.narrow_phase_events.append(dict(step=self.total,robot=i,component=name,
                                 horizon_s=float(dt),sources=self.sources[rejected][:20].tolist(),
                                 points_world_m=self.points[rejected][:20].tolist()))
-                    if name in FINGERS and np.any(hit):
+                    allow_contact=getattr(self,"allow_garment_contact",lambda robot: True)
+                    if name in FINGERS and np.any(hit) and allow_contact(i):
                         if contact is None:
                             contact=GarmentContact(obs,self.matrix,self.hfov)
                         for j in np.flatnonzero(hit):
