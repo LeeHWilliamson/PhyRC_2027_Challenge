@@ -10,6 +10,7 @@ from approach_mapping import ClearingObstacleMemory, shaded_fabric_mask
 from robot_mask_model import RobotMaskModel, ANCHORS
 from insertion_alignment import measure_alignment, rank_retractions
 from garment_contact import GarmentContact, FINGERS
+from dressing_collision import DISTAL, distal_hits
 
 class InsertionWiden(FormationTurn):
     base_hold=OpeningRoll.base_hold
@@ -118,6 +119,16 @@ class InsertionWiden(FormationTurn):
                         rad=.18 if name=="column" else .22
                         c=v[:,:2].mean(0); lo[:2]=c-rad; hi[:2]=c+rad
                     hit=inside_box(self.points,lo-.012,hi+.012)
+                    if getattr(self,"dressing_collision_enabled",False) and name in DISTAL and np.any(hit):
+                        ids=np.flatnonzero(hit)
+                        precise=distal_hits(self.points[ids],self.physical,future,i,name)
+                        rejected=ids[~precise]
+                        hit[rejected]=False
+                        self.narrow_phase_rejections+=len(rejected)
+                        if len(rejected) and len(self.narrow_phase_events)<100:
+                            self.narrow_phase_events.append(dict(step=self.total,robot=i,component=name,
+                                horizon_s=float(dt),sources=self.sources[rejected][:20].tolist(),
+                                points_world_m=self.points[rejected][:20].tolist()))
                     if name in FINGERS and np.any(hit):
                         if contact is None:
                             contact=GarmentContact(obs,self.matrix,self.hfov)
@@ -136,7 +147,8 @@ class InsertionWiden(FormationTurn):
                     if np.any(hit):
                         self.last_collision=dict(step=self.total,robot=i,component=name,horizon_s=dt,
                             points_world_m=self.points[hit][:30].tolist(),sources=self.sources[hit][:30].tolist(),
-                            observation_steps=self.source_steps[hit][:30].tolist())
+                            observation_steps=self.source_steps[hit][:30].tolist(),
+                            rgb=[self.memory_rows[j].get('rgb') for j in np.flatnonzero(hit)[:30]])
                         return False
                     bb.append((name,lo,hi))
                 boxes.append(bb)
