@@ -1,0 +1,64 @@
+# Operation Floof · selected dressing strategy
+
+**Carry the shirt to the person, align the gold hem around the hands, advance each side in turn, then transfer support to a robot in front.** The working hypothesis from manual trials is that the hands can spread pliable fabric if the seam extends above and below each hand center. Some stagger may be acceptable. Measure actual entry on both sides.
+
+[Current results and next test](DEV_STATE.md) · [Controller index](EXPERIMENTS.md) · [Historical experiments](DEV_HISTORY.md)
+
+## Which path runs?
+
+| Entry point | After alignment and wrist roll | Endpoint |
+|---|---|---|
+| [Default cloud policy](participant/policy.py) via [cloud.sh](dev_tools/cloud.sh) | [Widen](participant/insertion_widen.py) by independently retracting arms, up to 6 cm each | Preparation ends even if no further useful adjustment is found. Check remaining shortfall. |
+| [Dressing batch](dev_tools/dressing_batch.py) | Contact-tolerant insertion → alternating traversal and release → front staging → lower-center regrasp → additional lift | Development checkpoints through tension relief |
+| [Overarm regrasp](participant/central_hem_overarm.py) | Separate test after the additional lift | Second robot closes on central gold fabric and holds. Pulling and finishing remain open. |
+
+**Branch after roll.** The batch handles clearance inside insertion. Feeding it an already widened shirt changes the starting condition. The optional [contact probe](participant/contact_advance.py) after cloud widening is a separate straight advance. It does not start Floof.
+
+## Shared stages
+
+The integrated policy runs stages in order, waits 20 neutral ticks after each success and rechecks the measured state. The dressing batch can replay the last two shared stages from saved states.
+
+| Stage and implementation | What allows progress | What to inspect next |
+|---|---|---|
+| [Navigation](participant/dual_tabletop_navigation.py) | Both robots reach their assigned sides of the tabletop hem. | Check that remembered obstacles prevent the repeated table stall on 55. |
+| [Pregrasp](participant/dual_tabletop_pregrasp.py) | Bring rolled grippers to hover. Bounded alignment warnings can permit an attempt. | Compare final hover error with the observed grasp. |
+| [First grasp](participant/tabletop_first_grasp.py) | Acquire one side and check raised fabric after a small probe. | Inspect retention while the other robot moves. |
+| [Second grasp](participant/tabletop_second_grasp.py) | Close on the opposite side. With both closed, uncertain retention can pass with a warning. | Look for slipping during lift on 51 and 57. |
+| [Lift](participant/tabletop_bilateral_lift.py) | Raise, level and stabilize the shirt with visible table clearance. | After 6 cm rise, 20 consecutive misses on one side stop the trial. Distinguish slipping from occlusion. |
+| [Turn](participant/formation_turn.py) | Move both robots into the transport orientation while monitoring the formation. | Inspect rejected sweeps and proximity to the human. |
+| [Approach](participant/human_approach.py) | Reach a frontal observation position and obtain a provisional pair of hands from this episode. | Check both hand estimates against the views. Early body estimates alone are insufficient. |
+| [Alignment](participant/dressing_alignment.py) | Orient the visible rim parallel to the hand line, centered at mean hand height and 22 cm outward. Final center error must be below 10 cm. | On rejection inspect planned yaw, height and translation against 30°, 10 cm and 65 cm limits. |
+| [Roll](participant/opening_roll.py) | Rotate both wrists toward the person in 15° increments up to the shared available rotation, then hold. | Reobserve fabric at each hand. Wrist rotation alone cannot establish an open passage. |
+
+## Selected dressing stages
+
+1. **[Insert past the hands](participant/contact_tolerant_insertion.py).** Check the visible seam at both hand centers, adjust height and allow bounded outward corrections. The [height controller](participant/manual_height_insertion.py) requires four consecutive centered, settled checks. Advance by the measured gap plus 8 cm, bounded to 5–40 cm. Inspect which hand entered first and whether the other caught on fabric.
+2. **[Alternate and release](participant/operation_floof_alternating.py) — Floof V9.** One robot strafes for a second while the other stays neutral. Measure each gripper's advance. When both latest turns gain less than 2.5 cm each, release the side with less progress. The other pulls for two seconds, then settles. Verify the release trigger and inspect sleeve progress. A traversal timeout alone cannot authorize the next stage.
+3. **[Stage in front](participant/rear_navigation_only.py).** The released robot becomes the helper. Reposition, face the person and prepare the wrist. Stop before selecting fabric. Check the helper's reach and the remaining grip.
+4. **[Regrasp lower central fabric](participant/rear_lower_center_grasp_only.py).** The helper closes near the lower center of the visible panel and lifts about 18 cm. The batch requires closed intent and more than 5 cm lift. Confirm that the shirt follows the helper.
+5. **[Relieve tension](participant/central_lift_probe.py).** The helper lifts an additional 30 cm by default. The partner stays neutral. The batch requires more than 5 cm measured lift. Inspect fabric relaxation and hand retention. This simulator probe lacks a software collision veto.
+6. **[Regrasp over the forearm](participant/central_hem_overarm.py) — standalone.** Check roles first. Robot 0 must hold the elevated support while robot 1 releases, retracts and approaches central gold fabric from above. The requested crossing height is 15 cm above the highest of the initial grasp, target and hand midpoint. Check achieved height, final target error and retention. The opposite role assignment still needs implementation and testing.
+7. **Finish dressing — open work.** Verify sleeve placement, guide the garment over the head, lower and release. No integrated controller or verified score for these steps is recorded here.
+
+## Running the dressing batch
+
+Use a prepared simulator checkout. Put only equivalent simulator slots in one directory under `output/`. The runner scans every top-level `.npz`. Keep observation snapshots such as `final.npz` elsewhere.
+
+| Saved after | First stage to execute |
+|---|---|
+| Approach | `--start alignment` |
+| Alignment | `--start roll` |
+| Roll | `--start insertion` |
+
+For `case.npz`, supply an optional `case.hands.json` containing the same episode's provisional hand report. Without one, the [stationary probe](participant/dressing_hand_probe.py) tries to recover both hands. Occlusion may prevent a reliable estimate. Use the prepared head calibration and robot mesh model under `output/dev_calibration/`.
+
+Preview one approach slot from the repository root, using an unused output directory.
+
+```bash
+python3 dev_tools/dressing_batch.py --input output/floof_inputs \
+  --output output/experiments/floof_check_01 --start alignment --dry-run
+```
+
+Review the printed slots and stages. Removing `--dry-run` runs the simulator and requires an idle project. The default budget is seven wall hours with a 30-minute per-stage limit. Use `--hours` to bound a shorter experiment.
+
+Inspect `summary.json`, the case logs and each stage's `trial_0000/report.json`. Alignment, roll and front staging require settled success and `slot_stage.npz`. Insertion, inchworm, regrasp and lift expect `slot_unverified.npz` plus the applicable checks above. A completed batch can contain rejected handoffs. A restored motion, an uninterrupted run and an evaluator score answer different questions. Keep private cloth diagnostics strictly for human review.

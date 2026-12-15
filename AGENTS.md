@@ -1,6 +1,6 @@
 # AGENTS.md — PhyRC engineering and teamwork
 
-Read [DEV_STATE.md](DEV_STATE.md) for the current state and [competition rules](docs/competition/RULES.md) before changing any policy. This file is standing guidance for Lee and coding assistants (Brobot, including Codex). The repository and reproducible experiments are the source of truth.
+Read [PIPELINE.md](PIPELINE.md) and [DEV_STATE.md](DEV_STATE.md) before proposing changes. Read the [competition rules](docs/competition/RULES.md) before changing any policy. This file is standing guidance for Lee and coding assistants (Brobot, including Codex). The repository and reproducible experiments are the source of truth.
 
 ## Mission
 
@@ -42,6 +42,8 @@ The authoritative rules are in docs/competition/RULES.md, POLICY.md, DATA.md, an
 
 ## Working with the handoff
 
-Update DEV_STATE.md when there is a meaningful milestone, architecture change, newly confirmed blocker, or changed next step. Mark results as observed, inferred or untested. Preserve the last known working commit and commands. Don't add personal information unrelated to the engineering task.
-
-Before starting a new session: read DEV_STATE.md, inspect the current branch/status and relevant source files, then proceed with the highest-priority unfinished task. Do not re-open an abandoned approach without a concrete reason.
+- Treat **Operation Floof** as the selected dressing strategy. Check the [controller index](EXPERIMENTS.md), imports and existing experiments before proposing new controllers. Preserve demonstrated behavior unless Lee agrees to a deliberate change.
+- Check branch and status, then compare the intended sequence with `participant/policy.py` and `dev_tools/dressing_batch.py`. Each runs a different path. Describe which entry point and starting state produced a result.
+- Distinguish motion completion, visual evidence, uninterrupted integrated execution and verified competition scores. Report uncertainty and failed handoffs. Never infer threading from an `unverified` checkpoint.
+- When strategy changes, update PIPELINE.md and the controller index together. Keep DEV_STATE.md short with the current revision, blockers, next test and last working commands. Append detailed results and superseded guidance to [DEV_HISTORY.md](DEV_HISTORY.md). Historical instructions describe their own revisions only.
+- Resume the highest-priority unfinished task. Keep personal information unrelated to engineering out of these files.
