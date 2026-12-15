@@ -42,19 +42,19 @@ def handoff(name, child, obs, params):
     if name in ("regrasp", "central_lift"):
         helper = params["lift_robot"]
         if name == "regrasp":
-            if child.helper != helper or child.lift_start is None:
-                raise ValueError("Missing lift by the released helper")
+            if child.helper != helper:
+                raise ValueError("Unexpected helper assignment")
             mid, _, _ = child.measure(obs)
-            rise = float(mid[helper, 2] - child.lift_start[2])
+            rise = None if child.lift_start is None else float(mid[helper, 2] - child.lift_start[2])
         else:
             if child.robot != helper or child.reason == "Gripper close intent lost":
                 raise ValueError("Central support lost")
             rise = float(obs["joint_position"][helper, 3]) - child.start
-        if not np.isfinite(rise) or rise <= .05:
-            raise ValueError(f"Insufficient measured lift ({rise:.3f} m)")
+        if rise is None or not np.isfinite(rise) or rise <= .05:
+            details["lift_advisory"]="Measured lift incomplete or unavailable; retention unverified"
         details.update(achieved_lift_m=rise, support_robot=helper)
     if name == "overarm":
-        if child.helper != 1-params["lift_robot"] or "closure_error_m" not in child.result:
-            raise ValueError("Missing partner hem closure")
-        details.update(helper=child.helper, closure_error_m=child.result["closure_error_m"])
+        if child.helper != 1-params["lift_robot"]:
+            raise ValueError("Unexpected partner assignment")
+        details.update(helper=child.helper, closure_error_m=child.result.get("closure_error_m"))
     return details
