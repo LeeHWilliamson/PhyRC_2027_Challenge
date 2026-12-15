@@ -35,9 +35,11 @@ class ManualHeightInsertion(ManualInsertionProbe):
         ctl=np.asarray(obs["controller_target"],float)
         p=np.asarray(obs["base_pose_world"],float)
         if np.max(np.linalg.norm(p[:,:2]-self.base_goal,axis=1))>.025:
-            self.fail("Manual base placement drift"); return a
+            if not getattr(self,"best_effort_dressing",False): self.fail("Manual base placement drift"); return a
+            self.result["height_base_drift_advisory"]=True
         if np.max(abs(q[:,10]-self.q0[:,10]))>np.deg2rad(5):
-            self.fail("Manual wrist orientation drift"); return a
+            if not getattr(self,"best_effort_dressing",False): self.fail("Manual wrist orientation drift"); return a
+            self.result["height_wrist_drift_advisory"]=True
         a=self.base_commands(obs,self.base_goal,.04)
         if self.n==1 or self.n%5==0:
             metrics=self.observe_rim(obs)
@@ -69,12 +71,19 @@ class ManualHeightInsertion(ManualInsertionProbe):
                 self.start_advance(obs)
                 return np.zeros_like(a)
         if self.n>=self.height_limit:
-            self.fail("Required settled vertical alignment not attained"); return np.zeros_like(a)
+            if not getattr(self,"best_effort_dressing",False): self.fail("Required settled vertical alignment not attained"); return np.zeros_like(a)
+            self.result["vertical_alignment_verified"]=False
+            self.warn("Height budget exhausted; use attained posture")
+            self.start_advance(obs); return np.zeros_like(a)
         for i in (0,1):
             a[i,3]=bounded_position(self.lift_target[i]-q[i,3],ctl[i,0]-q[i,3],1.54,.04,4.)
         if not self.sweep(obs,a):
             self.refresh(obs)
             if not self.sweep(obs,a):
+                if getattr(self,"best_effort_dressing",False) and self.sweep(obs,np.zeros_like(a)):
+                    self.warn("Height adjustment blocked; use attained posture")
+                    self.result["vertical_alignment_verified"]=False
+                    self.start_advance(obs); return np.zeros_like(a)
                 self.fail("Observed obstruction during mandatory height adjustment")
                 return np.zeros_like(a)
         return a
