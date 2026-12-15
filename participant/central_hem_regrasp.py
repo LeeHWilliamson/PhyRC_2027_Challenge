@@ -1,4 +1,4 @@
-"""Development probe: keep robot 0 elevated, regrasp central hem with robot 1.
+"""Development probe: keep the support elevated while its partner regrasps.
 Public RGB-D only. No pulling until a separate experiment.
 """
 import numpy as np
@@ -8,6 +8,12 @@ from perception import gold_mask
 from controller import bounded_position
 
 class CentralHemRegrasp(HemRegraspLift):
+    def __init__(self,params):
+        self.support=int(params.get("lift_robot",0))
+        if self.support not in (0,1):
+            raise ValueError("Invalid support robot")
+        super().__init__(params)
+
     def reset(self):
         super().reset()
         self.release_ticks=0
@@ -64,34 +70,35 @@ class CentralHemRegrasp(HemRegraspLift):
     def __call__(self,obs):
         a=np.zeros((2,9),np.float32)
         if self.status(obs)!="running": return a
+        partner=1-self.support
         if self.phase=="release_partner":
             self.release_ticks+=1
             closed=np.asarray(obs["gripper_close_command"],bool).reshape(2)
-            if not closed[0] or self.release_ticks>=60:
+            if not closed[self.support] or self.release_ticks>=60:
                 self.release_failed=True
                 self.fail("Support grip lost or partner release not accepted")
                 return a
-            a[1,8]=-1.
-            if self.release_ticks>=12 and not closed[1]:
+            a[partner,8]=-1.
+            if self.release_ticks>=12 and not closed[partner]:
                 self.initialize(obs)
                 if self.phase!="failure":
-                    self.retract_start=float(np.asarray(obs["joint_position"])[1,4:8].sum())
+                    self.retract_start=float(np.asarray(obs["joint_position"])[partner,4:8].sum())
                     self.retract_goal=max(0.,self.retract_start-.08)
                     self.change("hem_disengage")
             return a
         if self.phase=="hem_disengage":
             self.total+=1; self.n+=1
-            if not bool(np.asarray(obs["gripper_close_command"]).reshape(2)[0]):
+            if not bool(np.asarray(obs["gripper_close_command"]).reshape(2)[self.support]):
                 self.fail("Support grip lost"); return a
             if self.total-self.last_map>=5: self.refresh(obs)
             if self.mask.runtime_hold:
                 self.fail("Runtime FK mismatch"); return a
-            ext=float(np.asarray(obs["joint_position"])[1,4:8].sum())
-            ctl=float(np.asarray(obs["controller_target"])[1,1])
+            ext=float(np.asarray(obs["joint_position"])[partner,4:8].sum())
+            ctl=float(np.asarray(obs["controller_target"])[partner,1])
             if ext-self.retract_goal<=.005 or self.n>=60:
                 self.result["disengage_retraction_m"]=self.retract_start-ext
                 self.change("locate"); return a
-            a[1,4]=bounded_position(self.retract_goal-ext,ctl-ext,1.21,.10,4.)
+            a[partner,4]=bounded_position(self.retract_goal-ext,ctl-ext,1.21,.10,4.)
             return self.checked(obs,a)
         # Existing grasp approach with rigid checks; no lift after closure.
         a=super().__call__(obs)
@@ -107,7 +114,7 @@ class CentralHemRegrasp(HemRegraspLift):
                         limitation="Release failed before hem initialization")
         out=super().diagnostics(obs)
         out.update(release_ticks=self.release_ticks,requested_lift_m=0.,
-            helper_close_intent=bool(np.asarray(obs["gripper_close_command"]).reshape(2)[1]),
+            helper_close_intent=bool(np.asarray(obs["gripper_close_command"]).reshape(2)[1-self.support]),
             limitation="Central gold hem candidate; retention requires visual confirmation")
         return out
 

@@ -1,13 +1,13 @@
 # Controller index · Operation Floof
 
-Use [PIPELINE.md](PIPELINE.md) for stage order and [DEV_STATE.md](DEV_STATE.md) for the next test. This inventory covers the Python modules under `participant/` at `c1bc5f7`. Follow the links to inspect or reuse code.
+Use [PIPELINE.md](PIPELINE.md) for stage order and [DEV_STATE.md](DEV_STATE.md) for the next test. This inventory covers the Python modules under `participant/`. Follow the links to inspect or reuse code.
 
 **Active** identifies selected entry points, including experimental stages. **Supporting** modules provide inherited behavior or utilities. **Alternative** identifies comparison paths. **Superseded** identifies historical routes kept for reproduction. These labels describe each file’s role in the selected strategy. They do not authorize deletion or certify performance.
 
 ## Where to start
 
 - For an uninterrupted run, inspect `STAGES` in [policy.py](participant/policy.py).
-- For a dressing trial, inspect `STAGES` in [dressing_batch.py](dev_tools/dressing_batch.py). Its `lift` raises central fabric after regrasp. Cloud `lift` picks the shirt up from the table.
+- For a checkpoint comparison, inspect `STAGES` in [dressing_batch.py](dev_tools/dressing_batch.py). Its `lift` raises central fabric after regrasp. Cloud `lift` picks the shirt up from the table and `central_lift` relieves tension.
 - For the final partner regrasp, start with [central_hem_overarm.py](participant/central_hem_overarm.py). The direct approach remains its parent class.
 - For older trial results and commands, search [the archive](DEV_HISTORY.md) for “Floof V9”, “Additional central lift probe” or “Central hem overarm V2”.
 
@@ -16,9 +16,10 @@ Use [PIPELINE.md](PIPELINE.md) for stage order and [DEV_STATE.md](DEV_STATE.md) 
 | Role | Purpose | Modules |
 |---|---|---|
 | Active | Shared cloud stages | [dual_tabletop_navigation.py](participant/dual_tabletop_navigation.py) · [dual_tabletop_pregrasp.py](participant/dual_tabletop_pregrasp.py) · [tabletop_first_grasp.py](participant/tabletop_first_grasp.py) · [tabletop_second_grasp.py](participant/tabletop_second_grasp.py) · [tabletop_bilateral_lift.py](participant/tabletop_bilateral_lift.py) · [formation_turn.py](participant/formation_turn.py) · [human_approach.py](participant/human_approach.py) · [dressing_alignment.py](participant/dressing_alignment.py) · [opening_roll.py](participant/opening_roll.py) |
-| Active | Cloud entry and current endpoint | [policy.py](participant/policy.py) · [insertion_widen.py](participant/insertion_widen.py) |
-| Active | Selected checkpoint sequence after roll | [contact_tolerant_insertion.py](participant/contact_tolerant_insertion.py) · [operation_floof_alternating.py](participant/operation_floof_alternating.py) · [rear_navigation_only.py](participant/rear_navigation_only.py) · [rear_lower_center_grasp_only.py](participant/rear_lower_center_grasp_only.py) · [central_lift_probe.py](participant/central_lift_probe.py) |
-| Active | Standalone continuation awaiting validation | [central_hem_overarm.py](participant/central_hem_overarm.py) |
+| Active | Cloud entry and dressing sequence | [policy.py](participant/policy.py) · [dressing_pipeline.py](participant/dressing_pipeline.py) |
+| Alternative | Former widening endpoint and parent of insertion | [insertion_widen.py](participant/insertion_widen.py) |
+| Active | Shared dressing controllers after roll | [contact_tolerant_insertion.py](participant/contact_tolerant_insertion.py) · [operation_floof_alternating.py](participant/operation_floof_alternating.py) · [rear_navigation_only.py](participant/rear_navigation_only.py) · [rear_lower_center_grasp_only.py](participant/rear_lower_center_grasp_only.py) · [central_lift_probe.py](participant/central_lift_probe.py) |
+| Active | Integrated final partner regrasp awaiting simulation | [central_hem_overarm.py](participant/central_hem_overarm.py) |
 | Supporting | Same-episode localization and recovery of hand references | [dressing_hand_probe.py](participant/dressing_hand_probe.py) · [human_localization.py](participant/human_localization.py) · [human_memory.py](participant/human_memory.py) · [hand_localization.py](participant/hand_localization.py) |
 | Supporting | Mapping, alignment and collision checks | [alignment_planner.py](participant/alignment_planner.py) · [approach_mapping.py](participant/approach_mapping.py) · [dressing_collision.py](participant/dressing_collision.py) · [navigation_telemetry.py](participant/navigation_telemetry.py) · [occupancy_nav.py](participant/occupancy_nav.py) · [robot_mask_model.py](participant/robot_mask_model.py) |
 | Supporting | Hem perception, contact and insertion geometry | [entry_geometry.py](participant/entry_geometry.py) · [garment_contact.py](participant/garment_contact.py) · [garment_opening.py](participant/garment_opening.py) · [hem_perception.py](participant/hem_perception.py) · [insertion_alignment.py](participant/insertion_alignment.py) · [perception.py](participant/perception.py) |

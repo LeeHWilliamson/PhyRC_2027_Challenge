@@ -196,12 +196,12 @@ def trial(env, module, params, args, folder, index):
                         if event["event"] == "alignment_warning":
                             report.setdefault("alignment_warnings", []).append(event)
                             write_json(folder / "report.json", report)
-                        if ("rgb" in obs and event["event"] in ("start","alignment_warning","failure")):
+                        if ("rgb" in obs and event["event"] in ("start","alignment_warning","failure","motion_complete")):
                             try:
                                 save_policy_views(folder, event, obs)
                             except OSError as exc:
                                 report.setdefault("image_errors", []).append(str(exc))
-                        if event["event"] == "settled" and event["stage"] in MILESTONES:
+                        if event["event"] in ("settled","motion_complete") and event["stage"] in MILESTONES:
                             info = save_handoff(controller, event, folder,
                                 lambda dest, key: save_slot(env, dest, key), report)
                             report["checkpoints"].append(info)

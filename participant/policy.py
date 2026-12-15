@@ -1,4 +1,4 @@
-"""Fresh-reset RGB-D policy. A completed sequence means pre-insertion only."""
+"""Fresh-reset RGB-D policy. Operation Floof completes with dressing unverified."""
 import json
 from pathlib import Path
 import sys
@@ -20,9 +20,10 @@ from dressing_alignment import DressingAlignment
 from opening_roll import OpeningRoll
 from insertion_widen import InsertionWiden
 from contact_advance import InsertionProbe
+from dressing_pipeline import DRESSING_STAGES, MOTION_STAGES, handoff
 
 # Per-stage action caps. Official evaluator enforces the separate overall budget.
-STAGES = (
+SHARED_STAGES = (
     ("nav", DualTabletopNavigation, 5000),
     ("pregrasp", DualTabletopPregrasp, 3200),
     ("first_grasp", FirstGrasp, 2200),
@@ -32,8 +33,9 @@ STAGES = (
     ("approach", HumanApproach, 2400),
     ("alignment", DressingAlignment, 2400),
     ("roll", OpeningRoll, 2200),
-    ("widen", InsertionWiden, 1200),
 )
+STAGES = SHARED_STAGES + DRESSING_STAGES
+WIDEN_STAGES = SHARED_STAGES + (("widen", InsertionWiden, 1200),)
 
 
 def calibration():
@@ -86,6 +88,7 @@ class Sequence:
     def event(self, label, **extra):
         row = dict(stage=self.stages[self.index][0], tick=self.ticks, event=label,
                    actions=self.actions, prior_inference_s=round(self.inference, 3), **extra)
+        row = diagnostic_values(row)
         self.events.append(row)
         print("[sequence]", json.dumps(row), flush=True)
 
@@ -143,6 +146,16 @@ class Sequence:
         while True:
             name, factory, cap = self.stages[self.index]
             if self.child is None:
+                if name in ("front","regrasp","central_lift","overarm"):
+                    helper = self.params.get("lift_robot")
+                    closed = np.asarray(obs["gripper_close_command"], bool).reshape(2)
+                    if helper not in (0,1):
+                        return self.fail("Missing helper assignment")
+                    if name in ("front","regrasp"):
+                        if closed[helper] or not closed[1-helper]:
+                            return self.fail("Unexpected helper grip state")
+                    elif not closed.all():
+                        return self.fail("Missing bilateral closure before support transfer")
                 self.child = factory(dict(self.params))
                 if name == "turn" and isinstance(self.child, FormationTurn):
                     self.child.turn_memory = self.human_memory
@@ -206,6 +219,20 @@ class Sequence:
                     return self.fail("invalid action")
                 self.actions += 1
                 return a
+            # Floof probes already hold or settle internally. Only accept their
+            # designated motion endpoints, never a generic unverified result.
+            if name in MOTION_STAGES:
+                if status != "unverified":
+                    return self.fail(f"unexpected dressing status {status}")
+                evidence = handoff(name, child, obs, self.params)
+                self.event("motion_complete", verification="unverified", **evidence)
+                if self.index + 1 == len(self.stages):
+                    self.outcome = "unverified"
+                    return neutral
+                self.index += 1
+                self.child = None
+                self.actions = self.settling = 0
+                continue
             if status != "success":
                 return self.fail(f"unexpected status {status} during handoff")
             if not self.settling:
@@ -214,6 +241,8 @@ class Sequence:
             speeds = np.linalg.norm(obs["base_twist_world"][:, :3], axis=1)
             if not np.all(speeds <= .05):
                 return self.fail("base motion after settling")
+            if name == "front":
+                handoff(name, child, obs, self.params)
             if name == "approach":
                 report = child.hands.report()
                 self.event("hands", frames=report["frame_count"], status=report["status"])
@@ -235,7 +264,7 @@ class Sequence:
             # intervening step, saved state, or inherited command array.
 
 
-CONTACT_STAGES = STAGES + (("contact", InsertionProbe, 500),)
+CONTACT_STAGES = WIDEN_STAGES + (("contact", InsertionProbe, 500),)
 
 
 def load_policy(checkpoint, observation_space, action_space):
@@ -245,4 +274,6 @@ def load_policy(checkpoint, observation_space, action_space):
 
 def make_controller(params):
     """Fresh-start diagnostic runner. Never accept external hand estimates."""
-    return Sequence(CONTACT_STAGES if params.get("contact_probe") is True else STAGES)
+    if params.get("contact_probe") is True:
+        return Sequence(CONTACT_STAGES)
+    return Sequence(WIDEN_STAGES if params.get("widen_only") is True else STAGES)

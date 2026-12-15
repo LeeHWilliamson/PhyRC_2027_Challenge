@@ -8,15 +8,21 @@
 
 | Entry point | After alignment and wrist roll | Endpoint |
 |---|---|---|
-| [Default cloud policy](participant/policy.py) via [cloud.sh](dev_tools/cloud.sh) | [Widen](participant/insertion_widen.py) by independently retracting arms, up to 6 cm each | Preparation ends even if no further useful adjustment is found. Check remaining shortfall. |
-| [Dressing batch](dev_tools/dressing_batch.py) | Contact-tolerant insertion → alternating traversal and release → front staging → lower-center regrasp → additional lift | Development checkpoints through tension relief |
-| [Overarm regrasp](participant/central_hem_overarm.py) | Separate test after the additional lift | Second robot closes on central gold fabric and holds. Pulling and finishing remain open. |
+| [Default policy](participant/policy.py) via [cloud.sh](dev_tools/cloud.sh) or the policy loader | [Floof](participant/dressing_pipeline.py) runs on live observations from insertion through partner regrasp | `unverified` after the overarm closure and hold. Pulling and finishing remain open. |
+| [Dressing batch](dev_tools/dressing_batch.py) | Restores between individual stages for comparisons | Stops after central lift. |
+| Diagnostic alternatives | `widen_only: true` selects the former [widen](participant/insertion_widen.py) endpoint. `contact_probe: true` adds the [straight contact probe](participant/contact_advance.py) there. | Neither variant runs Floof. |
 
-**Branch after roll.** The batch handles clearance inside insertion. Feeding it an already widened shirt changes the starting condition. The optional [contact probe](participant/contact_advance.py) after cloud widening is a separate straight advance. It does not start Floof.
+**After roll, insertion handles its own lateral clearance.** No separate widening step runs on the default path. The controller uses the hand report collected during this approach.
+
+### Normal run and resume
+
+From the checkout on an idle simulator host, run `bash dev_tools/cloud.sh run 52` for a fresh trial. To start at insertion, set `slot` to the existing `checkpoints/roll/slot_roll.npz` path under `output/` and run `bash dev_tools/cloud.sh resume "$slot"`. Keep the adjacent `state.json`. Older standard milestones through roll can resume if the remaining stages match the former path ending in widen. A final widened snapshot cannot be used as a roll milestone.
+
+The cloud helper saves additional milestones after `insertion`, `inchworm`, `front`, `regrasp` and `central_lift`. The released robot ID travels with the checkpoint starting at inchworm. The runner saves the final unverified state as `slot_unverified.npz`. Look for `motion_complete` events with release, measured lift and closure evidence. A rejected handoff stops the run with a reason. Hand threading and garment retention still need visual review.
 
 ## Shared stages
 
-The integrated policy runs stages in order, waits 20 neutral ticks after each success and rechecks the measured state. The dressing batch can replay the last two shared stages from saved states.
+The integrated policy runs stages in order, waits 20 neutral ticks after each shared success and rechecks the measured state. Front staging also settles for 20 ticks. The other Floof stages handle their own holds and transfer control on the observation that passes their motion checks. The dressing batch can replay the last two shared stages from saved states.
 
 | Stage and implementation | What allows progress | What to inspect next |
 |---|---|---|
@@ -35,9 +41,9 @@ The integrated policy runs stages in order, waits 20 neutral ticks after each su
 1. **[Insert past the hands](participant/contact_tolerant_insertion.py).** Check the visible seam at both hand centers, adjust height and allow bounded outward corrections. The [height controller](participant/manual_height_insertion.py) requires four consecutive centered, settled checks. Advance by the measured gap plus 8 cm, bounded to 5–40 cm. Inspect which hand entered first and whether the other caught on fabric.
 2. **[Alternate and release](participant/operation_floof_alternating.py) — Floof V9.** One robot strafes for a second while the other stays neutral. Measure each gripper's advance. When both latest turns gain less than 2.5 cm each, release the side with less progress. The other pulls for two seconds, then settles. Verify the release trigger and inspect sleeve progress. A traversal timeout alone cannot authorize the next stage.
 3. **[Stage in front](participant/rear_navigation_only.py).** The released robot becomes the helper. Reposition, face the person and prepare the wrist. Stop before selecting fabric. Check the helper's reach and the remaining grip.
-4. **[Regrasp lower central fabric](participant/rear_lower_center_grasp_only.py).** The helper closes near the lower center of the visible panel and lifts about 18 cm. The batch requires closed intent and more than 5 cm lift. Confirm that the shirt follows the helper.
-5. **[Relieve tension](participant/central_lift_probe.py).** The helper lifts an additional 30 cm by default. The partner stays neutral. The batch requires more than 5 cm measured lift. Inspect fabric relaxation and hand retention. This simulator probe lacks a software collision veto.
-6. **[Regrasp over the forearm](participant/central_hem_overarm.py) — standalone.** Check roles first. Robot 0 must hold the elevated support while robot 1 releases, retracts and approaches central gold fabric from above. The requested crossing height is 15 cm above the highest of the initial grasp, target and hand midpoint. Check achieved height, final target error and retention. The opposite role assignment still needs implementation and testing.
+4. **[Regrasp lower central fabric](participant/rear_lower_center_grasp_only.py).** The helper closes near the lower center of the visible panel and lifts about 18 cm. The handoff requires closed intent and more than 5 cm lift. Confirm that the shirt follows the helper.
+5. **[Relieve tension](participant/central_lift_probe.py).** The helper lifts an additional 30 cm by default. The partner stays neutral. The handoff requires more than 5 cm measured lift. Inspect fabric relaxation and hand retention. This simulator probe lacks a software collision veto.
+6. **[Regrasp over the forearm](participant/central_hem_overarm.py). The robot that released first now holds the central fabric aloft. Its partner releases, retracts and approaches central gold fabric from above. The requested crossing height is 15 cm above the highest of the initial grasp, target and hand midpoint. Check achieved height, final target error and retention for both release orders. The standalone probe defaults to robot 0 as support unless `lift_robot` is supplied.
 7. **Finish dressing — open work.** Verify sleeve placement, guide the garment over the head, lower and release. No integrated controller or verified score for these steps is recorded here.
 
 ## Running the dressing batch

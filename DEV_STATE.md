@@ -1,22 +1,14 @@
 # Current handoff · 15 December 2026
 
-**Use [Operation Floof](PIPELINE.md) for dressing.** Work on `dual-tabletop-pickup`. The reference code revision is `c1bc5f7`. [Controller index](EXPERIMENTS.md) · [Archived development notes](DEV_HISTORY.md)
+**Use [Operation Floof](PIPELINE.md) for dressing.** Work on `dual-tabletop-pickup`. The last pre-integration revision was `1d00933`. [Controller index](EXPERIMENTS.md) · [Archived development notes](DEV_HISTORY.md)
 
 ## Where to resume
 
-The cloud policy reaches **widen**. Its success means preparation finished. The dressing batch branches after **roll**, performs its own clearance adjustment and runs through the extra central lift. The partner regrasp is a separate experiment. No verified end-to-end dressing result or score has been recorded here.
+The default [policy](participant/policy.py) now continues from roll into [the dressing sequence](participant/dressing_pipeline.py). It ends after partner overarm closure with `unverified`. The last verified evidence is offline testing of stage transitions and both role assignments. No uninterrupted simulator result or score is established.
 
-1. **Next dressing test** — Check the saved `central_lift_probe_v1_gui` result for a raised robot 0 supporting the shirt and robot 1 still holding the other side. Use its same-episode hand estimate. Compare [the overarm approach](participant/central_hem_overarm.py) against the direct approach from that same state. Inspect overhead clearance, final target error and whether the fingers retain the gold seam. V2 is unverified.
-2. **Check repeatability** — [Preview the batch](PIPELINE.md#running-the-dressing-batch) on one approach checkpoint. Record the first rejected handoff, which robot released and how far each hand entered. Keep a separate record of any manual interventions.
-3. **Before integration** — Resolve the fixed robot roles in the final regrasp. Validate the opposite release order. Check each handoff without a simulator restore before promoting the chain to the competition policy.
-
-## Evidence from individual trials
-
-| Observation | Implication |
-|---|---|
-| Contact-tolerant insertion took 11.1 simulated seconds. Both hands appeared to enter. | Check each side visually. Sleeve passage remains unverified. |
-| The front helper grasped lower central fabric and lifted 17.65 cm. An additional 29.79 cm lift visibly relaxed the shirt. | Preserve these checkpoints. The subsequent 60 cm forward probe pulled the shirt off. |
-| Direct partner regrasp stopped about 21 cm short despite a centered target. | A forearm may have blocked the approach. V2 raises before crossing. |
+1. **First integration test** — Use `bash dev_tools/cloud.sh resume "$slot"` with a standard roll milestone from a successful trial such as 52. Keep its matching `state.json`. Inspect both hand entries, the selective release and measured lift. Check the partner’s approach over the forearm for a missed grasp.
+2. **Fresh trial** — Run `bash dev_tools/cloud.sh run 52` from reset. Compare the first divergence against the resumed path. Inspect time remaining, both release orders and the final images. See [the pipeline guide](PIPELINE.md#normal-run-and-resume) for milestone names.
+3. **Next development** — Validate retention and actual sleeve passage before designing the final pull, lowering and release.
 
 ## Cloud trials to review
 

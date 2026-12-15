@@ -11,6 +11,7 @@ class CentralLiftProbe:
         self.reset()
 
     def reset(self):
+        self.result={}
         self.phase="init"
         self.start=None
         self.goal=None

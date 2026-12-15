@@ -108,7 +108,7 @@ class TestSequence(unittest.TestCase):
 
     def test_real_factories_and_order(self):
         self.assertEqual([s[0] for s in STAGES],
-            "nav pregrasp first_grasp second_grasp lift turn approach alignment roll widen".split())
+            "nav pregrasp first_grasp second_grasp lift turn approach alignment roll insertion inchworm front regrasp central_lift overarm".split())
         for _,factory,_ in STAGES:
             self.assertEqual(factory(dict(calibration(), hand_reference={})).phase,"init")
 

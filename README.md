@@ -2,7 +2,7 @@
 
 > **Team strategy · Operation Floof** — [Selected pipeline](PIPELINE.md) · [Current status and next test](DEV_STATE.md) · [Controller index](EXPERIMENTS.md) · [Development history](DEV_HISTORY.md)
 >
-> The default cloud run ends at widening. Follow the [dressing batch instructions](PIPELINE.md#running-the-dressing-batch) to test insertion through tension relief.
+> The default policy runs continuously from navigation through the partner overarm regrasp. A completed attempt reports `unverified`. Use the [dressing batch](PIPELINE.md#running-the-dressing-batch) for isolated checkpoint comparisons.
 
 **Challenge website: [emprise.cs.cornell.edu/phyrc/challenge-2027](https://emprise.cs.cornell.edu/phyrc/challenge-2027/)** (schedule, registration, and announcements)
 **Evaluation platform: [codabench.org/competitions/18366](https://www.codabench.org/competitions/18366/)**

@@ -6,8 +6,9 @@ from pathlib import Path
 
 import numpy as np
 
-MILESTONES = ("nav", "pregrasp", "first_grasp", "second_grasp",
+SHARED = ("nav", "pregrasp", "first_grasp", "second_grasp",
               "lift", "turn", "approach", "alignment", "roll")
+MILESTONES = SHARED + ("insertion", "inchworm", "front", "regrasp", "central_lift")
 
 
 def digest(path):
@@ -32,7 +33,7 @@ def save_handoff(seq, event, folder, save, report):
     state = dict(version=1, stage=stage, remaining=remaining, tick=event["tick"],
                  prior_inference_s=event["prior_inference_s"],
                  early_localization_s=seq.localization_s,
-                 hand_reference=seq.params.get("hand_reference"),
+                 hand_reference=seq.params.get("hand_reference"), lift_robot=seq.params.get("lift_robot"),
                  memory={k:getattr(memory,k) for k in
                          ("groups","samples","reasons","last_tick","last","partial")},
                  slot_sha256=digest(slot), source_commit=report["source_commit"],
@@ -57,17 +58,26 @@ def read_handoff(slot):
 def restore(seq, state):
     names = [row[0] for row in seq.stages]
     index = names.index(state["stage"]) + 1
-    if not names[index:] or names[index:] != state["remaining"]:
+    # Previous default runs ended with widen. Only migrate that exact suffix
+    # at a shared checkpoint, before any widening commands were issued.
+    from policy import STAGES
+    legacy = (state["stage"] in SHARED and names == [s[0] for s in STAGES]
+              and state["remaining"] == list(SHARED[index:]) + ["widen"])
+    if not names[index:] or (names[index:] != state["remaining"] and not legacy):
         raise ValueError("Incompatible sequence after checkpoint")
     seq.index = index
     seq.ticks = state["tick"]
     seq.inference = state["prior_inference_s"]
     seq.localization_s = state["early_localization_s"]
     hands = state["hand_reference"]
-    if state["stage"] in ("approach","alignment","roll"):
+    if state["stage"] in MILESTONES[MILESTONES.index("approach"):]:
         if not hands or hands.get("status") != "provisional":
             raise ValueError("Missing bilateral hand evidence")
         seq.params["hand_reference"] = hands
+    if state["stage"] in ("inchworm","front","regrasp","central_lift"):
+        if state.get("lift_robot") not in (0,1):
+            raise ValueError("Missing release role in dressing checkpoint")
+        seq.params["lift_robot"] = state["lift_robot"]
     m = seq.human_memory
     data = state["memory"]
     m.samples.update(data["samples"])

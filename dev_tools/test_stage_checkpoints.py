@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import stage_runner as runner
-from stage_checkpoints import read_handoff, restore, MILESTONES
+from stage_checkpoints import read_handoff, restore, SHARED
 from bench_result import summarize
 
 
@@ -65,7 +65,7 @@ class CheckpointTests(unittest.TestCase):
             seed=47,debug_views=False,contact_diagnostics=False,cloth_load_diagnostics=False,log_every=40,steps=240,
             save_milestones=True,save_failure=False,save_success=False,resume_milestone=False)
         self.module=runner.load_controller(self.args.controller)
-        stages=[(name,Stage,1) for name in MILESTONES]+[("widen",Stop,1)]
+        stages=[(name,Stage,1) for name in SHARED]+[("widen",Stop,1)]
         self.module.make_controller=lambda params: self.module.Sequence(stages)
         self.env=FakeEnv()
         output=contextlib.redirect_stdout(io.StringIO())
@@ -79,8 +79,8 @@ class CheckpointTests(unittest.TestCase):
         report=self.run_trial("first")
         self.assertEqual(report["status"],"failure")
         self.assertEqual(self.env.M.STATE_DIR,"initial")
-        self.assertEqual([r["stage"] for r in report["checkpoints"]],list(MILESTONES))
-        for i,key in enumerate(MILESTONES,1):
+        self.assertEqual([r["stage"] for r in report["checkpoints"]],list(SHARED))
+        for i,key in enumerate(SHARED,1):
             slot=self.path/"first"/"checkpoints"/key/f"slot_{key}.npz"
             with np.load(slot) as a:
                 self.assertEqual(a["step"],21*i)
@@ -92,7 +92,7 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(again["status"],"failure")
         self.assertEqual(again["diagnostics"]["events"][0]["stage"],"alignment")
         self.assertEqual(again["diagnostics"]["hands"]["frame_count"],5)
-        self.assertEqual(again["checkpoints"][0]["tick"],21*(MILESTONES.index("alignment")+1))
+        self.assertEqual(again["checkpoints"][0]["tick"],21*(SHARED.index("alignment")+1))
         self.args.slot.write_bytes(b"wrong")
         with self.assertRaises(ValueError):
             read_handoff(self.args.slot)
@@ -103,7 +103,7 @@ class CheckpointTests(unittest.TestCase):
             self.args.slot=self.path/"original/checkpoints"/key/f"slot_{key}.npz"
             self.args.resume_milestone=True
             report=self.run_trial("resume_"+key)
-            self.assertEqual(report["diagnostics"]["events"][0]["stage"],MILESTONES[i+1])
+            self.assertEqual(report["diagnostics"]["events"][0]["stage"],SHARED[i+1])
             self.assertEqual(report["checkpoints"][0]["tick"],21*(i+2))
 
     def test_warning_and_camera_evidence_survive_later_failure(self):
