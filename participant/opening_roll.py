@@ -102,13 +102,17 @@ class OpeningRoll(FormationTurn):
             self.fail("Missing provisional human reference"); return
         toward=np.asarray(self.hand_report["hand_midpoint_world_m"])-m.mean(0); toward[2]=0
         toward/=max(np.linalg.norm(toward),1e-12)
+        self.yaw0=np.array([yaw_from_pose(p) for p in self.pose0])
         try: self.signs,axes=roll_directions(self.physical,obs,toward)
         except ValueError as e:
+            self.signs=np.zeros(2)
             self.result["completion_advisory"]=str(e); self.change("success"); return
         self.yaw0=np.array([yaw_from_pose(p) for p in self.pose0])
         # Use the shared available roll, leaving a small tracking margin at the limit.
         available=np.where(self.signs>0,self.roll_limits[1]-self.q0[:,10],self.q0[:,10]-self.roll_limits[0])
-        if np.any(available<0): self.fail("Measured roll outside supplied static limits"); return
+        if np.any(available<0):
+            self.result["completion_advisory"]="Measured roll outside supplied static limits; no further roll"
+            self.change("success"); return
         cap=float(np.degrees(min(available)))-2.
         self.limit=cap if self.request=="max" else min(float(self.request),cap)
         if not np.isfinite(self.limit): self.fail("Invalid available wrist roll"); return
