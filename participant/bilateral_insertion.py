@@ -8,6 +8,7 @@ from controller import bounded_position
 from geometry import rotation_wxyz, yaw_from_pose, wrap_angle
 from insertion_widen import InsertionWiden
 from insertion_alignment import frame, measure_alignment
+from dressing_collision import cloth_mask
 
 
 def local_metrics(points, hands, band=.045):
@@ -32,6 +33,7 @@ class BilateralInsertion(InsertionWiden):
         super().__init__(params)
         self.roll_limits=np.deg2rad(np.asarray(params["wrist_roll_limits_deg"],float))
         self.dense_sweep=True
+        self.dressing_collision_enabled=bool(params.get("dressing_collision_enabled",True))
         self.insert_speed=float(params.get("insertion_speed_m_s",.25))
         if not .03<=self.insert_speed<=.616:
             raise ValueError("Invalid insertion speed")
@@ -44,6 +46,58 @@ class BilateralInsertion(InsertionWiden):
         self.roll_jobs=[]; self.roll_index=0; self.roll_best=None
         self.roll_target=None; self.lift_target=None
         self.forward_history=[]
+        self.narrow_phase_events=[]; self.narrow_phase_rejections=0
+        self.cloth_filter_events=[]; self.cloth_memory_removed=0
+
+    def refresh(self,obs):
+        if not self.dressing_collision_enabled:
+            return super().refresh(obs)
+        # Compare against the original mask for exact current-frame provenance.
+        # Use only current public RGB-D, no projected-hole deletion.
+        from approach_mapping import shaded_fabric_mask
+        self.grid.fabric_mask_fn=cloth_mask
+        super().refresh(obs)
+        # Prior colored returns may survive in memory after the cloth moves.
+        # Remove only rows whose stored color is fabric-like AND whose
+        # position is currently reobserved as cloth at matching depth.
+        poses=np.asarray(obs["base_pose_world"],float)
+        keys=list(self.memory.rows)
+        if not keys: return
+        points=np.asarray([self.memory.rows[k]["point"] for k in keys])
+        colors=np.asarray([self.memory.rows[k]["rgb"] or [0,0,0] for k in keys],float)
+        r,g,b=colors.T
+        eligible=((b>=np.maximum(r,g)*1.10+3)&(b-np.minimum(r,g)>=7))|((np.minimum(r,g)>=1.15*b+5)&(np.minimum(r,g)-b>=12))
+        reobserved=np.zeros(len(keys),bool)
+        for i in (0,1):
+            k=i+3; pose=poses[i]
+            q=((points-pose[:3])@rotation_wxyz(pose[3:])-self.matrix[:3,3])@self.matrix[:3,:3]
+            z=obs["depth"][k,...,0]; valid=obs["depth_valid"][k,...,0]
+            mask=cloth_mask(obs["rgb"][k],z,valid)
+            h,w=z.shape; f=w/(2*np.tan(np.deg2rad(self.hfov)/2))
+            ids=np.flatnonzero(eligible&(q[:,2]>.08)&(q[:,2]<8.))
+            u=np.rint(q[ids,0]*f/q[ids,2]+(w-1)/2).astype(int)
+            v=np.rint(q[ids,1]*f/q[ids,2]+(h-1)/2).astype(int)
+            inside=(u>=0)&(u<w)&(v>=0)&(v<h)
+            ids,u,v=ids[inside],u[inside],v[inside]
+            good=mask[v,u]&(abs(z[v,u]-q[ids,2])<=.02)
+            reobserved[ids[good]]=True
+        removed=[]
+        for j in np.flatnonzero(reobserved):
+            row=self.memory.rows[keys[j]]
+            removed.append(dict(source=row["source"].tolist(),rgb=row["rgb"],
+                                point_world_m=row["point"].tolist(),last_seen_step=int(row["last"])))
+            del self.memory.rows[keys[j]]
+        self.cloth_memory_removed+=len(removed)
+        # Quantify changes in mask pixels independently from obstacle sampling.
+        counts={}
+        for k in (3,4):
+            rgb=obs["rgb"][k]; z=obs["depth"][k,...,0]; valid=obs["depth_valid"][k,...,0]
+            old=shaded_fabric_mask(rgb,z,valid); new=cloth_mask(rgb,z,valid)
+            counts[str(k)]=dict(added=int((new&~old).sum()),restored=int((old&~new).sum()))
+        self.result["cloth_mask_delta_pixels"]=counts
+        if len(self.cloth_filter_events)<100 and removed:
+            self.cloth_filter_events.append(dict(step=self.total,removed=removed[:20],count=len(removed)))
+        self.points,self.sources,self.source_steps,self.persistent,self.memory_rows=self.memory.arrays()
 
     def warn(self,reason,**details):
         self.warnings.append(dict(step=self.total,phase=self.phase,reason=reason,**details))
@@ -307,7 +361,9 @@ class BilateralInsertion(InsertionWiden):
                  warnings=self.warnings,milestones=self.milestones,roll_samples=self.roll_samples,
                  latest_local_metrics=self.latest,last_collision=self.last_collision,
                  garment_contact_exception_count=self.contact_count,
-                 geometry_warning_frames=self.mask.warning_frames)
+                 geometry_warning_frames=self.mask.warning_frames,
+                 narrow_phase_rejections=int(self.narrow_phase_rejections),narrow_phase_events=self.narrow_phase_events,
+                 cloth_memory_removed=self.cloth_memory_removed,cloth_filter_events=self.cloth_filter_events)
         if self.m0 is not None:
             m,_,c=self.measure(obs)
             out.update(grasp_midpoints_world_m=m.tolist(),near_blue_points=c,
