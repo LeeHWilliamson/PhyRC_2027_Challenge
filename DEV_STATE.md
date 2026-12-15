@@ -533,3 +533,6 @@ Separate `participant/forward_lower_retry_v2.py` (ca977fe) preserves V1 and uses
 
 ### Lower central rear-panel grasp
 User confirmed gold collar not reliably visible from frontal staging view. `participant/rear_lower_center_grasp.py` (b8a2c0d) preserves V4 directional navigation and existing grasp/lift, selects actual visible fabric near lower central edge using robust lateral bounds and central fifth-percentile height plus 2.5 cm inset. No gold or opening requirement; no claim of neckline recognition. Start from original V9 release checkpoint; runtime untested.
+
+### Reusable front staging checkpoint
+`participant/rear_navigation_only.py` (384807d) returns stage success on reaching locate after navigation/facing/wrist preparation, before any grasp; use --save-success --settle-steps 20. `participant/rear_lower_center_grasp_only.py` (d0bd84e) initializes directly through HemRegraspLift and reuses lower-center selection, bypassing navigation. Stage success denotes phase completion, not verified geometric precision or dressing. Development checkpoint only; restore settling can alter fabric. Runtime untested.
