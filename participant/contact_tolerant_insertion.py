@@ -7,9 +7,19 @@ from bilateral_insertion import BilateralInsertion
 from entry_geometry import hand_shapes
 from dressing_collision import DISTAL
 from geometry import rotation_wxyz
+from insertion_alignment import measure_alignment
+from hand_entry import vertical_states, persistent_vertical, longitudinal_sample, passage_summary
 
 class ContactTolerantInsertion(ClearanceInsertion):
     best_effort_dressing=True
+    def reset(self):
+        super().reset()
+        self.vertical_retry=0
+        self.vertical_rows=[]
+        self.entry_axes=None
+        self.entry_baseline=None
+        self.entry_history=[]
+
     def initialize(self,obs):
         self.hand_advisories=[]
         self.hand_advisory_keys=set()
@@ -120,7 +130,65 @@ class ContactTolerantInsertion(ClearanceInsertion):
         if not ok:
             self.warn("Full prospective path blocked; advance only while live sweep is clear",collision=hit)
         self.result["prospective_clearance_passed"]=bool(ok)
+        self.vertical_rows=[]
+        self.hold_here(obs)
+        self.change("pre_entry_check")
+
+    def entry_sample(self,obs):
+        try:
+            _,points,_,_=measure_alignment(obs,self.cal,self.rim_model,self.hands)
+        except (ValueError,StopIteration):
+            points=np.empty((0,3))
+        return longitudinal_sample(points,self.entry_centers,self.entry_axes,self.entry_radii,self.entry_fitted)
+
+    def begin_entry(self,obs):
+        # Freeze the public pre-insertion hand axes. Do not fit to occluded hands later.
+        shapes={h["side"]:h for h in hand_shapes(obs,self.matrix,self.hfov,self.rim_model,self.hands)}
+        centers=[]; axes=[]; radii=[]; fitted=[]
+        for h in sorted(self.hands["hands"],key=lambda h:h["side"]):
+            shape=shapes.get(h["side"])
+            centers.append((np.asarray(h["center_world_m"])-self.origin)@self.R.T)
+            axis=np.array([0.,1.,0.]) if shape is None else -np.asarray(shape["axis_world"])@self.R.T
+            valid=shape is not None and axis[1]>.25
+            axes.append(axis if valid else np.array([0.,1.,0.]))
+            radii.append(float(shape["radii_m"][0]) if valid else .04)
+            fitted.append(bool(valid))
+        self.entry_centers=np.asarray(centers); self.entry_axes=np.asarray(axes)
+        self.entry_radii=radii; self.entry_fitted=fitted
+        self.entry_baseline=self.entry_sample(obs)
+        self.result["entry_reference"]=dict(centers_local_m=self.entry_centers.tolist(),axes_local=self.entry_axes.tolist(),radii_m=radii,fitted=fitted,baseline=self.entry_baseline)
         BilateralInsertion.start_advance(self,obs)
+
+    def check_vertical(self,obs):
+        a=np.zeros((2,9),np.float32)
+        self.total+=1; self.n+=1
+        if not self.guard(obs): return a
+        self.refresh(obs)
+        if self.mask.runtime_hold: self.fail("Runtime FK mismatch"); return a
+        if self.n%5!=1: return a
+        m=self.observe_rim(obs)
+        states=vertical_states(m,self.hl)
+        self.vertical_rows.append(states)
+        self.result.setdefault("vertical_entry_checks",[]).append(dict(step=self.total,states=states,metrics=m,retry=self.vertical_retry))
+        if len(self.vertical_rows)<3: return a
+        bad=persistent_vertical(self.vertical_rows)
+        if any(bad):
+            if self.vertical_retry>=1:
+                self.fail("Persistent observed hem non-straddling after corrective preparation"); return a
+            self.vertical_retry+=1
+            self.warn("Observed hem non-straddling; repeat corrective preparation",sides=bad)
+            # Rebase the former experimental height travel cap at the attained posture.
+            self.q0[:,3]=np.asarray(obs["joint_position"])[:,3]
+            narrow=m is not None and any(v is not None and v["height_m"]<.045 for v in m["sides"])
+            if narrow:
+                self.roll_candidates=[]; self.roll_cursor=0
+                self.begin_roll(obs)
+            else:
+                self.begin_height(obs)
+            return a
+        self.result["vertical_entry_state"]="straddles" if all(x=="straddles" for x in states) else "uncertain"
+        self.begin_entry(obs)
+        return a
 
     def status(self,obs):
         status=super().status(obs)
@@ -137,6 +205,7 @@ class ContactTolerantInsertion(ClearanceInsertion):
         super().fail(reason)
 
     def __call__(self,obs):
+        if self.phase=="pre_entry_check": return self.check_vertical(obs)
         if self.phase=="correction_abandoned":
             self.total+=1; self.n+=1
             a=np.zeros((2,9),np.float32)
@@ -148,12 +217,24 @@ class ContactTolerantInsertion(ClearanceInsertion):
                 self.warn("Base settle budget exhausted after correction; remeasure attained posture")
                 self.begin_height(obs)
             return a
-        return super().__call__(obs)
+        before=self.phase
+        a=super().__call__(obs)
+        if self.entry_axes is not None and before in ("advance","hold") and (self.total%5==0 or self.phase=="success"):
+            self.entry_history.append(dict(step=self.total,phase=before,hands=self.entry_sample(obs)))
+            self.result["hand_entry"]=passage_summary(self.entry_baseline,self.entry_history)
+        if self.phase=="success" and self.entry_axes is not None:
+            assessment=self.result.get("hand_entry",[])
+            if any(h["state"]=="probable_nonpassage" for h in assessment):
+                self.warn("Persistent distal hem evidence after insertion; no blind reverse or release",assessment=assessment)
+                self.fail("Probable longitudinal hem nonpassage; threading not established")
+                return np.zeros_like(a)
+        return a
 
     def diagnostics(self,obs):
         out=super().diagnostics(obs)
         out["hand_contact_advisories"]=self.hand_advisories
         out["hand_contact_advisory_count"]=len(self.hand_advisory_keys)
+        out["entry_history"]=self.entry_history
         out["threading_verified"]=False
         if self.phase=="success":
             out["task_outcome"]="unverified_motion_complete"
