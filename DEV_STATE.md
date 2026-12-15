@@ -536,3 +536,6 @@ User confirmed gold collar not reliably visible from frontal staging view. `part
 
 ### Reusable front staging checkpoint
 `participant/rear_navigation_only.py` (384807d) returns stage success on reaching locate after navigation/facing/wrist preparation, before any grasp; use --save-success --settle-steps 20. `participant/rear_lower_center_grasp_only.py` (d0bd84e) initializes directly through HemRegraspLift and reuses lower-center selection, bypassing navigation. Stage success denotes phase completion, not verified geometric precision or dressing. Development checkpoint only; restore settling can alter fabric. Runtime untested.
+
+### Additional central lift probe
+Lower-center grasp-only V1 completed in 119 ticks (5.95 s), closure error .02465 m, lift .17647 m, zero blocked actions and native compliance scale 1 throughout. User visually confirmed fluid accurate grasp. Preserve `output/experiments/rear_lower_center_grasp_only_v1/trial_0000/slot_unverified.npz`. New `participant/central_lift_probe.py` (c420c48) commands only robot 0 lift, additional .30 m by default, partner neutral, both grip intents retained, 6 s lift budget then 1 s hold. No software collision veto, simulation-only probe; measured lift logged, no dressing verification. Runtime untested.
