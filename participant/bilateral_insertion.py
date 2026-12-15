@@ -31,6 +31,7 @@ class BilateralInsertion(InsertionWiden):
     def __init__(self,params):
         super().__init__(params)
         self.roll_limits=np.deg2rad(np.asarray(params["wrist_roll_limits_deg"],float))
+        self.dense_sweep=True
         self.insert_speed=float(params.get("insertion_speed_m_s",.25))
         if not .03<=self.insert_speed<=.616:
             raise ValueError("Invalid insertion speed")
@@ -59,7 +60,6 @@ class BilateralInsertion(InsertionWiden):
             self.fail(str(exc)); return
         self.side_order=np.argsort((self.m0-self.origin)@self.R[0])
         self.width_target=float(np.ptp(self.hl[:,0])+.08)
-        self.span_target=self.width_target
         self.base_start=self.pose0.copy()
         self.base_goal=self.pose0[:,:2].copy()
         self.result.update(width_target_m=self.width_target,hand_frame_world=self.R.tolist(),
@@ -147,6 +147,7 @@ class BilateralInsertion(InsertionWiden):
         gap=float((self.origin[:2]-m[:,:2].mean(0))@self.R[1,:2])
         self.distance=float(np.clip(gap+.08,.05,.40))
         self.progress=0.
+        self.advance_joint_reference=np.asarray(obs["joint_position"],float)[:,[3,10]].copy()
         self.result.update(advance_distance_m=self.distance,advance_initial_gap_m=gap)
         self.change("advance")
 
@@ -235,16 +236,23 @@ class BilateralInsertion(InsertionWiden):
                             self.lift_target[i]=np.clip(q[i,3]+error,self.q0[i,3]-.12,self.q0[i,3]+.12)
             for i in (0,1):
                 a[i,3]=bounded_position(self.lift_target[i]-q[i,3],ctl[i,0]-q[i,3],1.54,.06,4.)
-            ready=self.latest is not None and all(s is not None and s["straddles"] for s in self.latest["sides"])
+            ready=(self.latest is not None and all(s is not None and s["straddles"] for s in self.latest["sides"])
+                   and max(abs(self.lift_target-q[:,3]))<.008 and max(abs(ctl[:,0]-q[:,3]))<.008)
             if self.stable.update(ready) or self.n>=180:
                 if not ready: self.warn("Vertical straddling incomplete; continue",metrics=self.latest)
                 self.milestones.append(dict(step=self.total,phase="height",metrics=self.latest))
                 self.change("height_settle"); return np.zeros_like(a)
         elif self.phase=="height_settle":
             a=self.base_commands(obs,self.base_goal,.04)
-            if self.n>=15: self.start_advance(obs); return a
+            if self.n>=15:
+                if max(abs(ctl[:,0]-q[:,3]))>.012 or max(abs(ctl[:,4]-q[:,10]))>np.deg2rad(5):
+                    if self.n<60: return a
+                    self.warn("Residual joint tracking lag before advance")
+                self.start_advance(obs); return a
         elif self.phase=="advance":
             direction=self.R[1,:2]
+            if max(abs(q[:,3]-self.advance_joint_reference[:,0]))>.035 or max(abs(q[:,10]-self.advance_joint_reference[:,1]))>np.deg2rad(12):
+                self.fail("Excess lift or wrist drift during straight insertion"); return a
             forward=(p[:,:2]-self.advance_start)@direction
             lateral=(p[:,:2]-self.advance_start)@self.R[0,:2]
             if max(abs(lateral))>.06 or np.ptp(forward)>.08:
@@ -266,6 +274,16 @@ class BilateralInsertion(InsertionWiden):
                 self.result["completion"]="Straight insertion motion completed; threading unverified"
                 self.change("success")
             return a
+        if self.phase in ("advance","hold"):
+            # Check measured velocity as well as the next commanded velocity;
+            # reducing a command cannot instantly stop the physical bases.
+            v=np.asarray(obs["base_twist_world"],float)
+            coast=np.zeros_like(a)
+            for i in (0,1):
+                coast[i,:2]=(rotation_wxyz(p[i,3:]).T@v[i,:3])[:2]/.616
+                coast[i,2]=v[i,5]/2.86
+            if not self.sweep(obs,coast):
+                self.fail("Observed obstruction in measured-velocity sweep"); return np.zeros_like(a)
         if not self.sweep(obs,a):
             self.refresh(obs)
             if not self.sweep(obs,a):
