@@ -95,6 +95,8 @@ class InsertionWiden(FormationTurn):
         for dt in (0.,.075,.15):
             q=q0.copy()
             q[:,4:8]+=a[:,4,None]*1.21*dt/4
+            q[:,3]+=a[:,3]*1.54*dt
+            q[:,10]+=a[:,7]*5.5*dt
             if np.any(q[:,4:8]<0): return False
             future=dict(obs,joint_position=q,base_pose_world=poses.copy())
             for i in (0,1):
