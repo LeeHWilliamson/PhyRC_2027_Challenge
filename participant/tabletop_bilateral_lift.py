@@ -32,7 +32,7 @@ class BilateralLift:
         self.clearance_loss=Stable(20)
 
     def change(self,phase):
-        self.phase=phase; self.n=0; self.stable=Stable(10)
+        self.phase=phase; self.n=0; self.stable=Stable(60 if phase=="g4_hold" else 10)
         self.transitions.append(dict(step=self.total,phase=phase))
 
     def fail(self,reason):
@@ -226,6 +226,31 @@ class BilateralLift:
                 return False
         return True
 
+    def start_clearance_recovery(self,e):
+        # Only measured low cloth justifies lifting. Missing depth or a
+        # collapsed hanging profile does not establish table proximity.
+        if (not self.retained(e) or e["visible_blue_points"]<100
+                or e["visible_hanging_depth_m"]<.15):
+            self.fail("Insufficient garment evidence for clearance recovery")
+            return
+        # Preserve the leveled formation and cap each side relative to its
+        # own starting height, including any extra travel used to level it.
+        ceiling=float(min(self.m0[:,2]))+self.max_lift
+        target=min(self.level_z+.04,ceiling)
+        if target<=self.level_z+1e-8:
+            self.result["clearance_limit_evidence"]=e
+            self.fail("Visible clearance lost at bounded lift limit")
+            return
+        if self.phase!="g4_recover":
+            self.resume_phase=self.phase
+        self.result.setdefault("clearance_recoveries",[]).append(dict(
+            step=self.total,resume_phase=self.resume_phase,evidence=e,
+            expansion_progress_m=self.expansion_progress,
+            rise_m=target-self.level_z,target_z_m=target))
+        self.level_z=target
+        self.clearance_loss=Stable(20)
+        self.change("g4_recover")
+
     def __call__(self,obs):
         a=np.zeros((2,9),np.float32)
         if self.status(obs)!="running": return a
@@ -239,7 +264,33 @@ class BilateralLift:
         if self.total%10==0:
             self.history.append(dict(step=self.total,phase=self.phase,midpoints=m.tolist(),
                 goals=self.goals.tolist(),pending_lift_m=pending.tolist(),**e))
-        if self.phase=="g4_lift":
+        if self.phase in ("g4_expand","g4_hold"):
+            if self.clearance_loss.update(not self.clear_cloth(e)):
+                self.start_clearance_recovery(e)
+                return a
+            if not self.clear_cloth(e):
+                self.stable.update(False)
+                return a
+        if self.phase=="g4_recover":
+            # No XY commands until both sides track the raised target and
+            # clearance is verified. Use the initial lift's ramp and sweep.
+            if not self.retained(e):
+                self.stable.update(False)
+                return a
+            if np.max(abs(m[:,2]-self.goals[:,2]))<.018:
+                self.goals[:,2]=np.minimum(self.level_z,self.goals[:,2]+.025/20.)
+            arrived=(min(self.goals[:,2])>=self.level_z-1e-8
+                     and np.max(abs(m[:,2]-self.goals[:,2]))<.012
+                     and np.max(abs(pending))<.012)
+            if self.stable.update(arrived):
+                attempt=self.result["clearance_recoveries"][-1]
+                attempt.update(end_step=self.total,after=e,clear=self.clear_cloth(e))
+                if attempt["clear"]:
+                    self.change(self.resume_phase)
+                else:
+                    self.start_clearance_recovery(e)
+                return a
+        elif self.phase=="g4_lift":
             # Shared ramp: both grippers rise the same measured distance.
             if np.max(abs(m[:,2]-self.goals[:,2]))<.018:
                 self.lift_progress=min(self.lift_goal,self.lift_progress+.025/20.)
@@ -266,20 +317,12 @@ class BilateralLift:
                 self.result["leveled_height_difference_m"]=float(abs(m[1,2]-m[0,2]))
                 self.change("g4_expand" if self.expansion>0 else "g4_hold")
         elif self.phase=="g4_expand":
-            if self.clearance_loss.update(not self.clear_cloth(e)):
-                self.fail("Visible clearance lost during expansion"); return a
-            if not self.clear_cloth(e):
-                # Wait for a transient visual change rather than widen blindly.
-                return a
             if np.max(np.linalg.norm(m[:,:2]-self.goals[:,:2],axis=1))<.012 and self.retained(e):
                 self.expansion_progress=min(self.expansion,self.expansion_progress+.008/20.)
             self.goals[:,:2]=self.m0[:,:2]+np.array([-1.,1.])[:,None]*self.axis*self.expansion_progress/2
             if self.stable.update(self.expansion_progress>=self.expansion-1e-8 and self.valid(obs,m,local,e)):
                 self.change("g4_hold")
         elif self.phase=="g4_hold":
-            if self.clearance_loss.update(not self.clear_cloth(e)):
-                self.fail("Visible clearance lost during final hold"); return a
-            if self.n==1: self.stable=Stable(60)
             if self.stable.update(self.valid(obs,m,local,e)):
                 self.result["final_evidence"]=e
                 self.change("success"); return a
