@@ -225,6 +225,47 @@ class HumanApproach(FormationTurn):
         super().change(phase)
         if phase=="g6_hold": self.stable=Stable(60)
 
+    def goal_error(self,m):
+        return float(np.linalg.norm(m[:,:2].mean(axis=0)-self.turn_center))
+
+    def blocked_sweep(self,m,counts):
+        # Only a predicted external hit on the last translation can shorten G7.
+        hit=self.last_collision
+        if (self.phase!="g5_translate" or self.leg!=len(self.waypoints)-1
+                or not hit["fraction"]>0 or "partner_component" in hit
+                or not self.goal_error(m)<=.05 or min(counts)<8
+                or not self.track_hands or self.hands.report()["status"]!="provisional"):
+            return super().blocked_sweep(m,counts)
+        center=m[:,:2].mean(axis=0)
+        self.result["blocked_arrival"]=dict(step=self.total,error_m=self.goal_error(m),
+            stopped_center_world_xy=center.tolist(),obstruction=hit)
+        # Anchor the normal per-gripper stability checks here. Leave the
+        # original observation goal intact for the independent 5 cm bound.
+        self.offset=center-self.center
+        self.blocked_since=None
+        self.change("blocked_arrival_hold")
+        self.stable=Stable(60)
+
+    def __call__(self,obs):
+        if self.phase!="blocked_arrival_hold":
+            return super().__call__(obs)
+        neutral=np.zeros((2,9),np.float32)
+        self.total+=1; self.n+=1
+        m,local,counts=self.measure(obs)
+        if not self.guard(obs,m,local,counts): return neutral
+        ready=self.stable.update(self.valid(obs,m,counts))
+        if ready or self.total-self.last_map>=5:
+            self.refresh(obs)
+        if self.mask.runtime_hold or not self.record_collision(obs,neutral):
+            self.fail("Unsafe stationary formation at blocked arrival")
+        elif ready:
+            if self.guard(obs,m,local,counts,settled=True):
+                self.result["blocked_arrival"].update(settled_error_m=self.goal_error(m))
+                self.change("success")
+        elif self.n>=160:
+            self.fail("Could not settle at blocked arrival")
+        return neutral
+
     def guard(self,obs,m,local,counts,settled=False):
         if not super().guard(obs,m,local,counts,settled): return False
         if self.head is not None and self.keepout is not None:
@@ -241,6 +282,11 @@ class HumanApproach(FormationTurn):
                 self.result.update(latest_head_shift_m=shift,latest_forward_difference_deg=angle)
                 if shift>.25 or angle>35:
                     self.fail("New human estimate conflicts with cached approach reference"); return False
+        if "blocked_arrival" in self.result:
+            if not self.goal_error(m)<=.05:
+                self.fail("Drifted outside blocked arrival tolerance"); return False
+            if settled and self.hands.report()["status"]!="provisional":
+                self.fail("Lost bilateral hand estimate at blocked arrival"); return False
         return True
 
     def diagnostics(self,obs):

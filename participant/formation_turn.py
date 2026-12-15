@@ -482,6 +482,9 @@ class FormationTurn:
         g[:,:2]=self.center+self.offset+(self.m0[:,:2]-self.center)@rot(self.theta).T
         return g
 
+    def blocked_sweep(self,m,counts):
+        self.fail("Observed obstruction in live formation sweep")
+
     def record_collision(self,obs,a,margin=.012):
         """Live short-horizon check in measured robot link-local envelopes.
         Test current, half and full 150 ms predicted pose. Include partner AABBs.
@@ -676,7 +679,7 @@ class FormationTurn:
                     self.blocked_since=None
                     self.change("turn_replan")
                     return np.zeros_like(a)
-                self.fail("Observed obstruction in live formation sweep"); return np.zeros_like(a)
+                self.blocked_sweep(m,c); return np.zeros_like(a)
             self.sweep_rechecks.append(dict(step=self.total,initial=first,cleared_on_refresh=True))
         if self.blocked_since is not None:
             self.sweep_rechecks.append(dict(step=self.total,waited_steps=self.total-self.blocked_since,cleared=True))
