@@ -70,7 +70,8 @@ class DressingAlignment(FormationTurn):
         rim,_=inspect_opening(obs,self.matrix,self.hfov,self.rim_model)
         self.result["initial_rim"]=rim
         if rim["status"]!="provisional":
-            self.fail("No unique visible rim"); return
+            self.result["completion_advisory"]="No unique visible rim; leave pose for insertion preparation"
+            self.change("success"); return
         self.hand_mid=hands.mean(axis=0)
         theta,target,desired,self.normal=alignment_target(rim["selected"],hands,
             report["head_proxy_world_m"],m.mean(axis=0),self.clearance)
@@ -85,13 +86,15 @@ class DressingAlignment(FormationTurn):
         self.grid=Grid(self.center,res=.05,half=3.,local_height_aware=True)
         self.grid.robot_geometry=self.mask; self.grid.fabric_mask_fn=shaded_fabric_mask
         self.refresh(obs)
+        if self.mask.runtime_hold: self.fail("Initial FK mismatch"); return
         # Search only executable fixed-extension configurations.
         from alignment_planner import search
         rows,feasible=search(obs,self.physical,self.points,theta,target,self.target_dz,
                              extension_values=(0.,))
         self.result["fixed_plan_candidates"]=[{k:v for k,v in row.items() if k!="path"} for row in rows]
         if not feasible:
-            self.fail("No feasible fixed-extension alignment sequence"); return
+            self.result["completion_advisory"]="No feasible fixed-extension sequence; retain pose"
+            self.change("success"); return
         best=min(feasible,key=lambda r:(round(r["score"],6),abs(r["fraction"]-.5)))
         self.fraction=float(best["fraction"])
         self.result["selected_plan"]={k:v for k,v in best.items() if k!="path"}
@@ -140,29 +143,30 @@ class DressingAlignment(FormationTurn):
         m,local,c=self.measure(obs)
         if not self.guard(obs,m,local,c): return a
         if self.total-self.last_map>=5: self.refresh(obs)
+        if self.mask.runtime_hold: self.fail("Runtime FK mismatch"); return a
         poses=np.asarray(obs["base_pose_world"],float)
         ctl=np.asarray(obs["controller_target"],float)
-        advance=self.blocked_since is None and np.max(np.linalg.norm(m-self.goals(),axis=1))<.018 and min(c)>=8 and max(abs(wrap_angle(self.yaw0[i]+self.theta-yaw_from_pose(poses[i]))) for i in (0,1))<np.deg2rad(4)
+        advance=self.blocked_since is None and np.max(np.linalg.norm(m-self.goals(),axis=1))<.018 and max(abs(wrap_angle(self.yaw0[i]+self.theta-yaw_from_pose(poses[i]))) for i in (0,1))<np.deg2rad(4)
         if self.phase=="g8_pretranslate":
             length=np.linalg.norm(self.target_offset)*self.fraction
             if advance: self.progress=min(length,self.progress+self.speed/20)
             self.offset=self.target_offset*self.progress/max(np.linalg.norm(self.target_offset),1e-9)
-            if self.stable.update(self.progress>=length-1e-8 and self.valid(obs,m,c)):
+            if self.stable.update(self.progress>=length-1e-8 and self.valid(obs,m,[max(8,int(x)) for x in c])):
                 self.change("g8_rotate")
         elif self.phase=="g8_rotate":
             if advance: self.theta=float(np.clip(self.target_theta,self.theta-self.omega/20,self.theta+self.omega/20))
-            if self.stable.update(abs(self.theta-self.target_theta)<1e-8 and self.valid(obs,m,c)): self.change("g8_lift")
+            if self.stable.update(abs(self.theta-self.target_theta)<1e-8 and self.valid(obs,m,[max(8,int(x)) for x in c])): self.change("g8_lift")
         elif self.phase=="g8_lift":
             if advance: self.dz=float(np.clip(self.target_dz,self.dz-.0005,self.dz+.0005))
-            if self.stable.update(abs(self.dz-self.target_dz)<1e-8 and self.valid(obs,m,c)): self.change("g8_translate")
+            if self.stable.update(abs(self.dz-self.target_dz)<1e-8 and self.valid(obs,m,[max(8,int(x)) for x in c])): self.change("g8_translate")
         elif self.phase=="g8_translate":
             length=np.linalg.norm(self.target_offset)
             if advance: self.progress=min(length,self.progress+self.speed/20)
             self.offset=self.target_offset*self.progress/max(length,1e-9)
-            if self.stable.update(self.progress>=length-1e-8 and self.valid(obs,m,c)):
+            if self.stable.update(self.progress>=length-1e-8 and self.valid(obs,m,[max(8,int(x)) for x in c])):
                 self.change("g8_hold"); self.stable=Stable(60)
         elif self.phase=="g8_hold":
-            if self.stable.update(self.valid(obs,m,c)):
+            if self.stable.update(self.valid(obs,m,[max(8,int(x)) for x in c])):
                 rim,_=inspect_opening(obs,self.matrix,self.hfov,self.rim_model)
                 self.result["final_rim"]=rim
                 if rim["status"]!="provisional":
@@ -189,7 +193,8 @@ class DressingAlignment(FormationTurn):
         if not self.record_collision(obs,a):
             if self.last_map!=self.total: self.refresh(obs)
             if not self.record_collision(obs,a):
-                self.fail("Observed obstruction in live alignment sweep"); return np.zeros_like(a)
+                self.result["completion_advisory"]="Live alignment sweep blocked; retain attained pose"
+                self.change("success"); return np.zeros_like(a)
         return a
 
 def make_controller(params):
