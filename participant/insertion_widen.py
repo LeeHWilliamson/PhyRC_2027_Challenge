@@ -92,11 +92,16 @@ class InsertionWiden(FormationTurn):
         q0=np.asarray(obs["joint_position"],float)
         poses=np.asarray(obs["base_pose_world"],float)
         contact=None
-        for dt in (0.,.075,.15):
+        for dt in (np.linspace(0.,.15,7) if getattr(self,"dense_sweep",False) else (0.,.075,.15)):
             q=q0.copy()
             q[:,4:8]+=a[:,4,None]*1.21*dt/4
             q[:,3]+=a[:,3]*1.54*dt
             q[:,10]+=a[:,7]*5.5*dt
+            if getattr(self,"dense_sweep",False):
+                # Existing integrated setpoints may still be moving after zero action.
+                ctl=np.asarray(obs["controller_target"],float)
+                q[:,3]+=(ctl[:,0]-q0[:,3])*min(1.,dt/.075)
+                q[:,10]+=(ctl[:,4]-q0[:,10])*min(1.,dt/.075)
             if np.any(q[:,4:8]<0): return False
             future=dict(obs,joint_position=q,base_pose_world=poses.copy())
             for i in (0,1):
