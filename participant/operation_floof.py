@@ -73,6 +73,9 @@ class OperationFloof(BilateralInsertion):
     def traversal_velocity(self,obs,i,lateral):
         return self.speed*self.R[1,:2]-np.clip(3.*lateral[i],-.05,.05)*self.R[0,:2]
 
+    def traversal_wrist(self,obs,i):
+        return np.zeros(2,np.float32)
+
     def __call__(self,obs):
         a=np.zeros((2,9),np.float32)
         if self.status(obs)!="running": return a
@@ -96,6 +99,7 @@ class OperationFloof(BilateralInsertion):
             v=self.traversal_velocity(obs,i,lateral)
             a[i,:2]=(rotation_wxyz(p[i,3:]).T@np.r_[v,0.])[:2]/.616
             a[i,2]=np.clip(1.2*wrap_angle(self.yaw0[i]-yaw_from_pose(p[i])),-.04,.04)
+            a[i,5:7]=self.traversal_wrist(obs,i)
         a=np.clip(a,-1.,1.)
         # Only count time when a forward command was actually issued.
         if self.phase=="traverse":
