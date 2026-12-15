@@ -33,7 +33,12 @@ benchmark)
     git diff --quiet HEAD -- run.sh participant dev_tools scripts src ||
         { echo 'Tracked runtime or policy edits would make the workers different.'; exit 2; }
     out=output/experiments/bench_$tag
-    mkdir -p "$out"
+    # run.sh uses UID 1234 and the host primary GID. Only this new
+    # directory needs to be writable by both the host and the simulator.
+    mkdir -p output/experiments
+    mkdir "$out"
+    chgrp "$(id -g)" "$out"
+    chmod g+rwx "$out"
     echo "Results and logs: $out"
     bench=(--seeds 47 --steps 140 --measure-loop)
     trial() {
