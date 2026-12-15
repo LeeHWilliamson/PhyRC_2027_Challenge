@@ -185,8 +185,8 @@ class RearCollarFootprint(RearCollarNavigation):
                 self.path=[]; self.path_yaw=[]
         if not self.path and self.nav_ticks-self.last_plan>=10: self.plan(obs)
         if self.n>=700:
-            self.result["completion"]="Directional navigation budget exhausted"
-            self.change("complete"); return a
+            self.result["navigation_advisory"]="Directional navigation budget exhausted; attempt from attained pose"
+            self.change("face_human"); return a
         if not self.path: return a
         delta=self.path[0]-pose[:2]
         yerr=wrap_angle(self.path_yaw[0]-yaw)
