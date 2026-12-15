@@ -524,3 +524,6 @@ G5/G6 only. Authored mast meshes have radial extent below 17 cm. Use 18 cm plus 
 
 ### Forward-lower-retry experiment
 V4b produced visually retained non-collar upper grasp with robot 0, original wrist-side grasp robot 1. New standalone `participant/forward_lower_retry.py` (e311125) releases robot 1, drives robot 0 pure native forward at full speed, detects <.025 m projected base progress over 2 s, lowers measured lift by .20 m once, retries forward and stops at second stall. Release settle .5 s, lowering budget 5 s, forward attempt budget 10 s each. No perception or software collision veto, simulation-only motion probe using unchanged physics; public state and optional private human-only diagnostics. Unverified status, runtime untested. Start from rear_collar_footprint_v4b_gui/trial_0000/slot_unverified.npz.
+
+### Forward-lower-retry V2
+Separate `participant/forward_lower_retry_v2.py` (ca977fe) preserves V1 and uses half normalized forward speed (.5), 1 s stall window with the same .025 m progress threshold, and .5 s neutral pause before setting the measured lift target 20 cm lower. Both attempts use half speed and earlier stall detection. User visually reports manual versus scripted cloth differences; cause unverified. Same checkpoint and unchanged native physics, no software collision veto in this simulation-only probe. Runtime untested.
