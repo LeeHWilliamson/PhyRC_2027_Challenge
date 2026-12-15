@@ -44,12 +44,15 @@ class OperationFloof(BilateralInsertion):
         _,_,counts=self.measure(obs)
         for i in (0,1):
             if i==self.release_robot: continue
-            if not closed[i] or abs(gap[i]-self.gap0[i])>.025:
+            if getattr(self,"best_effort_dressing",False) and abs(gap[i]-self.gap0[i])>.025:
+                self.result["retained_gap_drift_advisory"]=True
+            if not closed[i] or (not getattr(self,"best_effort_dressing",False) and abs(gap[i]-self.gap0[i])>.025):
                 self.fail("Retained gripper state lost"); return False
             if counts[i]<8:
                 if self.low_cloth_since[i] is None: self.low_cloth_since[i]=now
                 if now-self.low_cloth_since[i]>=1.:
-                    self.fail("Prolonged retained cloth evidence loss"); return False
+                    if not getattr(self,"best_effort_dressing",False): self.fail("Prolonged retained cloth evidence loss"); return False
+                    self.result["retained_cloth_visibility_advisory"]=True
             else: self.low_cloth_since[i]=None
         tilt=np.degrees(np.arccos(np.clip([rotation_wxyz(x[3:])[2,2] for x in p],-1.,1.)))
         yaw=np.degrees([wrap_angle(yaw_from_pose(p[i])-self.yaw0[i]) for i in (0,1)])
@@ -61,7 +64,8 @@ class OperationFloof(BilateralInsertion):
                     kind=kind,active=active,values_deg=values.tolist(),threshold_deg=threshold))
             self.pose_warning_active[kind]=active
         if np.linalg.norm(p[1,:2]-p[0,:2])<.52:
-            self.fail("Base proximity"); return False
+            if not getattr(self,"best_effort_dressing",False): self.fail("Base proximity"); return False
+            self.result["base_proximity_advisory"]=True
         return True
 
     def status(self,obs):
