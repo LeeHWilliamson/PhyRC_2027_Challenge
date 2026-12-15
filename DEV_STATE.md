@@ -2,6 +2,10 @@
 
 **Use [Operation Floof](PIPELINE.md) for dressing.** Work on `dual-tabletop-pickup`. The last pre-integration revision was `1d00933`. [Controller index](EXPERIMENTS.md) · [Archived development notes](DEV_HISTORY.md)
 
+## Latest dressing changes (15 December)
+
+The selected controller now treats experimental alignment/roll/height tolerances as advisory, retains live motion vetoes, and uses public RGB-D hem evidence before and during insertion. `contact_tolerant_insertion.py` takes three fresh vertical observations before advance, repeats height preparation (up to four wrist candidates when narrow) once on persistent observed non-straddling, and stops on persistent non-straddling after retry. `hand_entry.py` tracks the visible gold hem along frozen pre-insertion hand axes, reporting probable passage, probable nonpassage, or uncertain per hand. Persistent distal evidence with a fitted axis blocks the insertion handoff; missing evidence does not. The estimator is not proof of threading. Integrated and batch insertion caps are now 1600 actions. No simulator validation yet; run `python3 dev_tools/test_hand_entry.py` and compare successful and missed insertion checkpoints/runs before relying on the classification. GUI startup workaround remains local; no launcher fix included.
+
 ## Where to resume
 
 The default [policy](participant/policy.py) now continues from roll into [the dressing sequence](participant/dressing_pipeline.py). It ends after partner overarm closure with `unverified`. The last verified evidence is offline testing of stage transitions and both role assignments. No uninterrupted simulator result or score is established.
