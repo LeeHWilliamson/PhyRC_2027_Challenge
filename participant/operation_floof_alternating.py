@@ -8,9 +8,9 @@ from dressing_collision import DISTAL
 class OperationFloofAlternating(OperationFloofDirectStrafe):
     def __init__(self,params):
         self.first=int(params.get("alternate_first",0))
-        self.window=float(params.get("alternate_window_s",.75))
+        self.window=float(params.get("alternate_window_s",1.))
         self.min_progress=float(params.get("alternate_min_progress_m",.025))
-        if self.first not in (0,1) or not .5<=self.window<=2 or not .005<=self.min_progress<=.05:
+        if self.first not in (0,1) or not 1.<=self.window<=2 or not .005<=self.min_progress<=.05:
             raise ValueError("Invalid alternating traversal parameters")
         super().__init__(params)
 
@@ -66,7 +66,7 @@ class OperationFloofAlternating(OperationFloofDirectStrafe):
             delta=progress-self.turn_grasp
             # Give each side a bounded turn. Switch sooner only after
             # enough time to observe real progress; never count a veto.
-            if elapsed>=self.window:
+            if elapsed>=self.window-1e-7:
                 i=self.active
                 self.last_turn_progress[i]=float(delta[i])
                 self.turn_log.append(dict(step=self.total,robot=i,duration_s=elapsed,
@@ -74,7 +74,7 @@ class OperationFloofAlternating(OperationFloofDirectStrafe):
                 # Require two seconds of alternating attempts without
                 # useful advancement on either side before selective release.
                 if (len(self.turn_log)>=2 and all(v is not None and v<self.min_progress for v in self.last_turn_progress)
-                        and sum(t["duration_s"] for t in self.turn_log[-2:])>=2.):
+                        and sum(t["duration_s"] for t in self.turn_log[-2:])>=2.-1e-6):
                     self.release_robot=int(np.argmin(self.last_turn_progress))
                     self.release_time=now
                     self.result["release_trigger"]=dict(step=self.total,robot=self.release_robot,
