@@ -130,8 +130,8 @@ class ClearanceInsertion(SimpleInsertion):
         # Search incremental outward movements first; also permit shared
         # translation to redistribute spread without demanding a wider shirt.
         candidates=[]
-        for l in range(-3,4):
-            for r in range(-3,4):
+        for l in range(-6,7):
+            for r in range(-6,7):
                 if l==0 and r==0 or r-l<0: continue
                 # no inward movement on both sides, no net narrowing
                 candidates.append(np.array([l,r],float)*.01)
@@ -147,7 +147,8 @@ class ClearanceInsertion(SimpleInsertion):
             if rim is not None:
                 lo,hi=np.asarray(rim["bounds_m"])+delta
                 if lo>self.hl[0,0]+.01 or hi<self.hl[1,0]-.01: continue
-            safe,block=self.correction_clear(obs,offset)
+            safe,block=self.hand_envelope_check(obs,offset,distance)
+            if safe: safe,block=self.correction_clear(obs,offset)
             if safe: safe,block=self.prospective(obs,offset,distance)
             record["candidates"].append(dict(delta_m=delta.tolist(),clear=safe,blocker=block))
             if safe:
@@ -170,6 +171,9 @@ class ClearanceInsertion(SimpleInsertion):
         if self.mask.runtime_hold:
             self.fail("Runtime FK mismatch"); return a
         if self.phase=="clearance_plan":
+            m=self.observe_rim(obs)
+            if m is None or any(s is None or min(self.hl[j,2]-s["lower_m"],s["upper_m"]-self.hl[j,2])<.005 or abs(self.hl[j,2]-s["center_m"])>.012 for j,s in enumerate(m["sides"])):
+                self.fail("Vertical alignment lost before prospective planning"); return a
             self.plan(obs)
             return a
         p=np.asarray(obs["base_pose_world"],float)
