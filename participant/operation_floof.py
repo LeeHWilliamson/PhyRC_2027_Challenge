@@ -70,6 +70,9 @@ class OperationFloof(BilateralInsertion):
         if self.phase=="complete": return "unverified"
         return "running"
 
+    def traversal_velocity(self,obs,i,lateral):
+        return self.speed*self.R[1,:2]-np.clip(3.*lateral[i],-.05,.05)*self.R[0,:2]
+
     def __call__(self,obs):
         a=np.zeros((2,9),np.float32)
         if self.status(obs)!="running": return a
@@ -90,7 +93,7 @@ class OperationFloof(BilateralInsertion):
         # independently. No lift, extension or wrist motion commanded.
         for i in (0,1):
             if i==self.release_robot: continue
-            v=self.speed*self.R[1,:2]-np.clip(3.*lateral[i],-.05,.05)*self.R[0,:2]
+            v=self.traversal_velocity(obs,i,lateral)
             a[i,:2]=(rotation_wxyz(p[i,3:]).T@np.r_[v,0.])[:2]/.616
             a[i,2]=np.clip(1.2*wrap_angle(self.yaw0[i]-yaw_from_pose(p[i])),-.04,.04)
         a=np.clip(a,-1.,1.)
