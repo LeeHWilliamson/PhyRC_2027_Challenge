@@ -109,7 +109,8 @@ def trial(env, module, params, args, folder, index):
     obs = None
     views = None
     try:
-        obs, _ = env.reset(seed=getattr(args, "seed", 0))
+        obs, reset_info = env.reset(seed=getattr(args, "seed", 0))
+        report["reset_settling"] = reset_info.get("reset_settling")
         snapshot(folder, "initial", obs)
         controller = module.make_controller(dict(params))
         if hasattr(controller, "reset"):
@@ -282,6 +283,8 @@ def main():
     p.add_argument("--save-success", action="store_true")
     p.add_argument("--save-failure", action="store_true", help="Save terminal non-success state for local inspection, without settling")
     p.add_argument("--settle-steps", type=int, default=20)
+    p.add_argument("--reset-settle-ticks", type=int, default=90,
+                   help="Development reset settling at 60 Hz; minimum 60, default 90")
     p.add_argument("--contact-diagnostics", action="store_true", help="Save synchronized public RGB-D and geometric overlays at grasp transitions")
     p.add_argument("--debug-views", action="store_true", help="Human-only external camera PNGs at phase transitions and endpoints")
     p.add_argument("--debug-robot", type=int, choices=(0,1), default=None, help="Override automatic camera tracking robot selection")
@@ -297,6 +300,8 @@ def main():
         read_handoff(args.slot)
     if min(args.steps, args.repeats, args.log_every) < 1 or args.settle_steps < 0 or args.snapshot_every < 0:
         p.error("Positive steps, repeats and log-every required; settle-steps >= 0")
+    if args.reset_settle_ticks < 60:
+        p.error("--reset-settle-ticks must be at least 60")
     if args.slot is not None:
         args.slot = args.slot.resolve()
     if args.seeds is not None and (min(args.seeds) < 0 or len(set(args.seeds)) != len(args.seeds)):
@@ -308,6 +313,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     from Policy.environment import DressingEnv
     env = DressingEnv(initial_slot=args.slot,
+                      settle_ticks=args.reset_settle_ticks,
                       max_episode_steps=args.steps + args.settle_steps + 10)
     reports = []
     try:
