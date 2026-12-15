@@ -14,6 +14,8 @@ class OperationFloofYaw(OperationFloof):
     def reset(self):
         super().reset()
         self.yaw_samples=[]
+        self.velocity_trace=[]
+        self.velocity_previous=None
         self.contact_advisories=[]
         self.contact_advisory_count=0
         self.yaw_done=np.zeros(2,bool)
@@ -62,7 +64,7 @@ class OperationFloofYaw(OperationFloof):
                 point_world_m=self.points[j].tolist()))
         return True
 
-    def __call__(self,obs):
+    def _motion(self,obs):
         a=np.zeros((2,9),np.float32)
         if self.status(obs)!="running": return a
         if self.phase not in ("inward_yaw","yaw_settle"):
@@ -111,9 +113,44 @@ class OperationFloofYaw(OperationFloof):
                 return np.zeros_like(a)
         return a
 
+    def __call__(self,obs):
+        # Instrument actual returned actions, including zero actions on veto.
+        # Public action +Y is left; backend decoder negates right strafe.
+        phase_before=self.phase
+        a=self._motion(obs)
+        p=np.asarray(obs["base_pose_world"],float)
+        now=float(obs["simulation_time_s"])
+        if not hasattr(self,"R"): return a
+        f=np.array([rotation_wxyz(row[3:])[:2,0] for row in p])
+        f/=np.maximum(np.linalg.norm(f,axis=1,keepdims=True),1e-12)
+        left=np.column_stack((-f[:,1],f[:,0]))
+        world=.616*(a[:,0,None]*f+a[:,1,None]*left)
+        twist=np.asarray(obs["base_twist_world"],float)[:,:2]
+        m,_,_=self.measure(obs)
+        entry=dict(step=self.total,time_s=now,phase_before=phase_before,phase_after=self.phase,
+            action=a.tolist(),base_pose_world=p.tolist(),grasp_midpoints_world_m=m.tolist(),
+            local_forward_world_xy=f.tolist(),local_left_world_xy=left.tolist(),
+            command_world_xy_m_s=world.tolist(),command_human_frame_m_s=(world@self.R[:2,:2].T).tolist(),
+            measured_world_xy_m_s=twist.tolist(),measured_human_frame_m_s=(twist@self.R[:2,:2].T).tolist(),
+            controller_target=np.asarray(obs["controller_target"],float).tolist())
+        if self.velocity_previous is not None:
+            old=self.velocity_previous
+            dt=now-old["time_s"]
+            if dt>0:
+                delta=p[:,:2]-np.asarray(old["base_pose_world"])[:,:2]
+                entry.update(interval_s=dt,interval_previous_action=old["action"],
+                    interval_previous_command_world_xy_m_s=old["command_world_xy_m_s"],
+                    interval_displacement_world_m=delta.tolist(),
+                    interval_displacement_human_frame_m=(delta@self.R[:2,:2].T).tolist(),
+                    interval_velocity_world_m_s=(delta/dt).tolist(),
+                    interval_grasp_displacement_world_m=(m-np.asarray(old["grasp_midpoints_world_m"])).tolist())
+        self.velocity_trace.append(entry)
+        self.velocity_previous=entry
+        return a
+
     def diagnostics(self,obs):
         out=super().diagnostics(obs)
-        out.update(yaw_samples=self.yaw_samples,distal_contact_advisories=self.contact_advisories,
+        out.update(velocity_trace=self.velocity_trace,yaw_samples=self.yaw_samples,distal_contact_advisories=self.contact_advisories,
                    distal_contact_advisory_count=self.contact_advisory_count)
         return out
 
