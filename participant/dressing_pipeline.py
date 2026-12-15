@@ -10,7 +10,7 @@ from central_hem_overarm import CentralHemOverarm
 
 
 DRESSING_STAGES = (
-    ("insertion", ContactTolerantInsertion, 1000),
+    ("insertion", ContactTolerantInsertion, 1600),
     ("inchworm", OperationFloofAlternating, 600),
     ("front", RearNavigationOnly, 1500),
     ("regrasp", RearLowerCenterGraspOnly, 500),
@@ -39,6 +39,9 @@ def handoff(name, child, obs, params):
             raise ValueError("Helper or retained grip changed during staging")
     elif not closed.all():
         raise ValueError("Both grippers must remain closed at handoff")
+    if name == "insertion":
+        details["hand_entry"]=child.result.get("hand_entry",[])
+        details["vertical_entry_state"]=child.result.get("vertical_entry_state","uncertain")
     if name in ("regrasp", "central_lift"):
         helper = params["lift_robot"]
         if name == "regrasp":
