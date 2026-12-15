@@ -6,7 +6,7 @@ from occupancy_nav import Grid
 from human_approach import grasp_anchored_cloud
 from human_localization import clusters
 
-def inspect_opening(obs,matrix,hfov,model):
+def inspect_opening(obs,matrix,hfov,model, evidence=None):
     poses=np.asarray(obs["base_pose_world"],float)
     m=np.asarray([np.asarray(obs["fingertip_position_base"][i]).mean(axis=0)@
                   rotation_wxyz(poses[i,3:]).T+poses[i,:3] for i in (0,1)])
@@ -17,12 +17,14 @@ def inspect_opening(obs,matrix,hfov,model):
     grid=Grid(center[:2]); grid.robot_geometry=model
     prepared=model.prepare(obs,runtime=True)
     if model.runtime_hold: return dict(status="uncertain",reason="robot FK mismatch"),[]
+    if evidence is not None:
+        from approach_mapping import shaded_fabric_mask
     points=[]; sources=[]; colors=[]
     for i in (0,1):
         k=i+3; rgb=obs["rgb"][k]; z=obs["depth"][k,...,0]
         valid=obs["depth_valid"][k,...,0].astype(bool)&np.isfinite(z)&(z>.08)&(z<8.)
         gold=gold_mask(rgb); blue=blue_mask(rgb)
-        v,u=np.nonzero(valid&(gold|blue))
+        v,u=np.nonzero(valid&(shaded_fabric_mask(rgb,z,valid) if evidence is not None else (gold|blue)))
         h,w=z.shape; f=w/(2*np.tan(np.deg2rad(hfov)/2)); d=z[v,u]
         p=np.column_stack(((u-(w-1)/2)*d/f,(v-(h-1)/2)*d/f,d))
         p=(p@matrix[:3,:3].T+matrix[:3,3])@rotation_wxyz(poses[i,3:]).T+poses[i,:3]
@@ -39,6 +41,8 @@ def inspect_opening(obs,matrix,hfov,model):
                 grasp_midpoints_world_m=m.tolist(),grasp_span_m=float(span),
                 grasp_axis_xy=axis.tolist(),connected_gold_points=len(ids),
                 connected_fabric_points=len(cloth),near_grasps=counts)
+    if evidence is not None:
+        evidence.update(points=p[connected], sources=s[connected], gold=gold[connected])
     proposals=[]
     if min(counts)<8 or len(ids)<12:
         report["reason"]="insufficient connected gold evidence"; return report,proposals
