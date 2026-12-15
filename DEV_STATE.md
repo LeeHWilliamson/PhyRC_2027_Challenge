@@ -1,5 +1,9 @@
 # DEV_STATE.md — PhyRC Stage 1 sprint
 
+## 2026-12-15 · Navigation memory default
+
+Confirmed obstacle persistence now defaults on for new navigation runs, including the integrated cloud policy. Standalone navigation comparisons can set `navigation_persistence_enabled` to false. The transient lifetime, clearing logic and stall handling are unchanged. Earlier opt-in guidance below is historical. Replay seed 55 from reset with `bash dev_tools/cloud.sh run 55` and inspect whether robot 1 clears the table. Physical outcome pending.
+
 ## 2026-12-15 · Verify second grasp during lift
 
 Active branch `dual-tabletop-pickup`, starting from `1774226`. After both closures, weak G3 retention can proceed to G4 with a `grasp_warning` event. G3 allows holder XY drift from 35 to 50 mm only with both grippers closed and at least 32 elevated blue points per side. This is a provisional margin based on the drift in trial 57. Other pose and sweep checks still apply. G4 gives the existing lift ramp 60 mm to move clear of table-height fabric before counting consecutive misses in each moving gripper window. Twenty misses on one side stop the trial and record `retention_loss`. Occlusion can still mimic a drop. Final clearance and settling checks remain required.

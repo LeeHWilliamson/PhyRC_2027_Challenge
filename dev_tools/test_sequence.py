@@ -39,6 +39,17 @@ class TestSequence(unittest.TestCase):
         for _ in range(20):
             np.testing.assert_array_equal(self.p(self.obs),0)
 
+    def test_navigation_remembers_confirmed_obstacles_by_default(self):
+        seq = Sequence()
+        name, factory, _ = seq.stages[0]
+        self.assertEqual(name, "nav")
+        nav = factory(seq.params)
+        self.assertTrue(nav.persistence_enabled)
+        nav.reset()
+        self.assertTrue(nav.persistence_enabled)
+        comparison = factory(dict(seq.params, navigation_persistence_enabled=False))
+        self.assertFalse(comparison.persistence_enabled)
+
     def test_same_observation_transition_and_reset(self):
         np.testing.assert_array_equal(self.p(self.obs),.25)
         self.settle()

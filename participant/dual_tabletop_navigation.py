@@ -45,7 +45,7 @@ class DualTabletopNavigation:
         self.standoff=float(params.get("side_standoff_m",.83))
         self.inset=float(params.get("grasp_inset_m",.045))
         self.hem_offset=float(params.get("grasp_above_hem_m",.045))
-        self.persistence_enabled=bool(params.get("navigation_persistence_enabled",False))
+        self.persistence_enabled=bool(params.get("navigation_persistence_enabled",True))
         self.hit_ttl=int(params.get("occupancy_hit_ttl_steps",20))
         if self.hit_ttl<0: raise ValueError("Negative occupancy lifetime")
         model_path=params.get("robot_mask_model_path")
