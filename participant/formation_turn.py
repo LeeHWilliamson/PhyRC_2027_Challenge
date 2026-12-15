@@ -67,13 +67,31 @@ def held_fabric_returns(obs,points,sources):
     return remove
 
 
+def column_radius(vertices):
+    # Authored mast visual/collision radii <= .170 m. Keep .180 m around
+    # the axis, plus half the horizontal displacement due to measured tilt.
+    # corners() alternates the low/high z vertices of each vertical edge.
+    return .18 + .5*np.linalg.norm(vertices[1,:2]-vertices[0,:2])
+
+
+def column_hits(points, center, radius, delta=(0.,0.)):
+    """Distance to the horizontal axis track, after a padded box test."""
+    d=np.asarray(delta,float)
+    q=points[:,:2]-center
+    t=np.clip((q@d)/max(float(d@d),1.e-15),0.,1.)
+    return np.sum((q-t[:,None]*d)**2,axis=1)<=radius**2+1.e-12
+
+
 def start_hits(points,parts,center,margin,delta=(0.,0.)):
     """Measured formation or conservative swept box to a neighboring cell."""
     shift=np.r_[delta,0.]
     pad=np.array([margin,margin,.025])
-    for robot,name,lo,hi in rotated_boxes(parts,center,0.):
+    for robot,name,lo,hi in rotated_boxes(parts,center,0.,round_column=True):
         hit=inside_box(points,lo+np.minimum(shift,0)+np.r_[center,0.]-pad,
                        hi+np.maximum(shift,0)+np.r_[center,0.]+pad)
+        if name=="column" and hit.any():
+            axis=center+(lo[:2]+hi[:2])/2
+            hit[hit]=column_hits(points[hit],axis,(hi[0]-lo[0])/2+margin,delta)
         if hit.any():
             yield robot,name,np.flatnonzero(hit)
 
@@ -94,30 +112,45 @@ def footprint(model,obs):
         out.append([(name,v@r.T+pose[:3]) for name,v in local])
     return out
 
-def rotated_boxes(parts,center,theta):
+def rotated_boxes(parts,center,theta,round_column=False):
     r=rot(theta)
     for i,row in enumerate(parts):
         for name,v in row:
             w=v.copy(); w[:,:2]=(v[:,:2]-center)@r.T
             if name in ("base","column","head"):
                 radius=.18 if name=="column" else .22
+                if round_column and name=="column": radius=column_radius(v)
                 c=w[:,:2].mean(axis=0)
                 yield i,name,np.r_[c-radius,w[:,2].min()],np.r_[c+radius,w[:,2].max()]
             else:
                 yield i,name,w.min(axis=0),w.max(axis=0)
 
-def blocked_centers(grid,points,parts,center,theta,margin):
+def planning_boxes(parts,center,theta,margin,round_column):
+    for _,name,lo,hi in rotated_boxes(parts,center,theta,round_column):
+        if name!="column" or not round_column:
+            yield lo,hi,margin
+            continue
+        # Four concentric rectangles cover the padded disk conservatively.
+        # At each x band use the largest y extent anywhere in that band.
+        c=(lo[:2]+hi[:2])/2
+        r=(hi[0]-lo[0])/2+margin
+        for x,y in ((.383,1.),(.708,.924),(.924,.708),(1.,.383)):
+            half=r*np.array([x,y])
+            yield np.r_[c-half,lo[2]],np.r_[c+half,hi[2]],0.
+
+
+def blocked_centers(grid,points,parts,center,theta,margin,round_column=False):
     """Rasterize forbidden formation centers using height-stratified rectangles.
     Each depth point stamps the inverse component footprint; difference arrays
     make all candidate centers cheap to evaluate at once.
     """
     n=grid.n; res=grid.res; origin=grid.origin
     diff=np.zeros((n+1,n+1),np.int32)
-    for _,_,lo,hi in rotated_boxes(parts,center,theta):
+    for lo,hi,pad in planning_boxes(parts,center,theta,margin,round_column):
         p=points[(points[:,2]>=lo[2]-.025)&(points[:,2]<=hi[2]+.025),:2]
         if not len(p): continue
-        a=np.ceil((p-hi[:2]-margin-origin)/res-1e-8).astype(int)
-        b=np.floor((p-lo[:2]+margin-origin)/res+1e-8).astype(int)
+        a=np.ceil((p-hi[:2]-pad-origin)/res-1e-8).astype(int)
+        b=np.floor((p-lo[:2]+pad-origin)/res+1e-8).astype(int)
         good=np.all(b>=0,axis=1)&np.all(a<n,axis=1)&np.all(a<=b,axis=1)
         a=np.clip(a[good],0,n-1); b=np.clip(b[good],0,n-1)+1
         np.add.at(diff,(a[:,0],a[:,1]),1)
@@ -126,10 +159,14 @@ def blocked_centers(grid,points,parts,center,theta,margin):
         np.add.at(diff,(b[:,0],b[:,1]),1)
     return diff.cumsum(0).cumsum(1)[:n,:n]>0
 
-def reachable(blocked,start,res,seen,departure_ok=None):
+def reachable(blocked,start,res,seen,departure_ok=None,departures=()):
     """Dijkstra in fixed-orientation configuration space; no corner cutting."""
     n=len(blocked); dist={start:0.}; prev={}; queue=[(0.,start)]
     if blocked[start]: return {},{}
+    # Only explicit swept-clear escape segments may cross a padded start.
+    for q in departures:
+        cost=res*np.hypot(q[0]-start[0],q[1]-start[1])*(1. if seen[q] else 2.5)
+        dist[q]=cost; prev[q]=start; heapq.heappush(queue,(cost,q))
     while queue:
         cost,c=heapq.heappop(queue)
         if cost!=dist[c]: continue
@@ -217,10 +254,13 @@ class FormationTurn:
         self.theta=0.; self.offset=np.zeros(2); self.leg=0; self.progress=0.
         self.points=np.empty((0,3)); self.sources=np.empty((0,3),int)
         self.source_steps=np.empty(0,int)
-        self.plan_blocked=None; self.turn_masks=[]
+        self.plan_blocked=None; self.turn_masks=[]; self.plan_grid=None
         self.memory=ObstacleMemory(); self.memory_rows=[]
         self.persistent=np.empty(0,bool); self.sweep_rechecks=[]
         self.blocked_since=None
+        self.turn_memory=None
+        self.turn_active=False
+        self.replans=0
 
     def change(self,phase):
         self.phase=phase; self.n=0; self.stable=Stable(10)
@@ -285,7 +325,29 @@ class FormationTurn:
                 cell=list(map(int,start)),step=self.total))
         return evidence
 
+    def planning_points(self):
+        """Use public, corroborated human observations only as extra occupancy.
+        Never mix estimated locations with measured collision evidence.
+        """
+        reference=self.turn_memory.consensus() if self.turn_memory is not None else {}
+        anchors=[]
+        if reference.get("status")=="provisional":
+            for key in ("head_proxy_world_m","torso_proxy_world_m"):
+                if key in reference:
+                    anchors.append(dict(kind=key,xyz=reference[key]))
+            for hand in reference.get("early_hands",{}).get("hands",[]):
+                if hand.get("status")=="provisional":
+                    anchors.append(dict(kind="hand",xyz=hand["center_world_m"],
+                        cameras=hand["cameras"],frames=hand["frames"],spread_m=hand["spread_m"]))
+        self.result["turn_human_estimates"]=anchors
+        if not anchors: return self.points
+        # Sample a 6 cm planning allowance around each proxy, including
+        # its center. This is an uncertainty allowance, not an anatomy model.
+        offsets=np.indices((3,3,3)).reshape(3,-1).T*.06-.06
+        return np.concatenate([self.points]+[offsets+row["xyz"] for row in anchors])
+
     def initialize(self,obs):
+        self.turn_active=True
         m,local,counts=self.measure(obs)
         if not np.all(obs["gripper_close_command"]) or min(counts)<8:
             self.fail("Expected retained bilateral grasp"); return
@@ -302,60 +364,86 @@ class FormationTurn:
         self.grid.robot_geometry=self.mask
         self.grid.fabric_mask_fn=transport_fabric_mask
         self.refresh(obs)
+        self.plan_turn(obs,m,False)
+
+    def plan_turn(self,obs,m,retry):
+        origin=m[:,:2].mean(axis=0)
+        grid=self.grid
+        if retry:
+            # Anchor planning cells at measured grasp center without shifting
+            # the observation map, carried evidence, grasp or angle references.
+            grid=Grid(origin,res=self.grid.res,half=4.,local_height_aware=True)
+            shift=np.rint((grid.origin-self.grid.origin)/grid.res).astype(int)
+            x,y=np.indices(grid.seen.shape)
+            x+=shift[0]; y+=shift[1]
+            valid=(x>=0)&(x<grid.n)&(y>=0)&(y<grid.n)
+            grid.seen[valid]=self.grid.seen[x[valid],y[valid]]
+        self.plan_grid=grid
+        points=self.planning_points()
         parts=footprint(self.physical,obs)
-        rad=max(np.linalg.norm(v[:,:2]-self.center,axis=1).max() for row in parts for _,v in row)
-        start=self.grid.cell(self.center)
+        rad=max(np.linalg.norm(v[:,:2]-origin,axis=1).max() for row in parts for _,v in row)
+        start=grid.cell(origin)
         # 3 cm control margin plus half-cell diagonal covers grid edges;
         # rotation uses additional angular interpolation margin.
-        margin=.03+self.grid.res/np.sqrt(2)
-        blocked=blocked_centers(self.grid,self.points,parts,self.center,0.,margin)
+        margin=.03+grid.res/np.sqrt(2)
+        blocked=blocked_centers(grid,points,parts,origin,0.,margin,True)
         self.plan_blocked=blocked.copy()
         # The grid is anchored at the measured center. Its initial pose has
         # no half-cell uncertainty. Keep full padding everywhere else.
-        departure_ok=None
+        departure_ok=None; departures=[]
         self.result.update(initial_control_margin_m=.03,planning_margin_m=float(margin))
         if blocked[start]:
-            exact=list(start_hits(self.points,parts,self.center,.03))
-            padded=list(start_hits(self.points,parts,self.center,margin))
+            # In a replan we may already be inside the planning buffer.
+            # Never start inside the physical sweep veto. Verify the entire
+            # exit to normal padded space, including the initial pose.
+            clearance=.012 if retry else .03
+            exact=list(start_hits(self.points,parts,origin,clearance))
+            padded=list(start_hits(self.points,parts,origin,margin))
             evidence=self.start_evidence(obs,exact or padded,start)
             self.result.setdefault("start_checks",[]).append(dict(step=self.total,
                 overlap=bool(exact),hits=evidence,filtered=self.result["held_fabric_filter"]))
-            # Reobserve on separate control ticks. Retain all occupancy memory,
-            # including stale returns until their normal expiration.
-            if self.total<self.memory.ttl+1:
+            if not retry and padded and self.total<self.memory.ttl+1:
                 self.change("g5_reobserve")
                 return
-            if exact or not padded:
+            if exact:
                 self.result["initial_blocked"]=True
-                self.last_collision=evidence[0] if evidence else None
+                self.last_collision=evidence[0]
                 self.fail("Measured formation blocked after reobservation"); return
             self.result["padding_only_start"]=True
             blocked[start]=False
             self.plan_blocked[start]=False
             def departure_ok(cell):
-                delta=self.grid.world(cell)-self.center
-                return next(start_hits(self.points,parts,self.center,.03,delta),None) is None
+                delta=grid.world(cell)-origin
+                return next(start_hits(points,parts,origin,clearance,delta),None) is None
+            if retry:
+                for dx,dy in ((1,0),(-1,0),(0,1),(0,-1),(1,1),(1,-1),(-1,1),(-1,-1)):
+                    cell=(start[0]+2*dx,start[1]+2*dy)
+                    if not blocked[cell] and departure_ok(cell):
+                        departures.append(cell)
         self.result["start_check_step"]=self.total
         seen=np.ones_like(blocked)
         # Coverage of both base-center tracks, not merely the garment center.
-        for pose in self.pose0:
-            shift=np.rint((pose[:2]-self.center)/self.grid.res).astype(int)
+        for pose in obs["base_pose_world"]:
+            shift=np.rint((pose[:2]-origin)/grid.res).astype(int)
             idx=np.indices(seen.shape); x=idx[0]+shift[0]; y=idx[1]+shift[1]
-            inside=(x>=0)&(x<self.grid.n)&(y>=0)&(y<self.grid.n)
-            seen &= inside & self.grid.seen[np.clip(x,0,self.grid.n-1),np.clip(y,0,self.grid.n-1)]
-        dist,prev=reachable(blocked,start,self.grid.res,seen,departure_ok)
+            inside=(x>=0)&(x<grid.n)&(y>=0)&(y<grid.n)
+            seen &= inside & grid.seen[np.clip(x,0,grid.n-1),np.clip(y,0,grid.n-1)]
+        dist,prev=reachable(blocked,start,grid.res,seen,departure_ok,departures)
         human=self.human_hint(obs)
         candidates=[]; best=None; self.turn_masks=[]
-        angles=np.linspace(0,self.angle,int(np.ceil(self.angle/np.deg2rad(5)))+1)
+        # After a partial rotation, complete the original signed turn.
+        remaining=abs(self.target_theta-self.theta) if retry and self.theta else self.angle
+        angles=np.linspace(0,remaining,max(1,int(np.ceil(remaining/np.deg2rad(5))))+1)
         extra=rad*(angles[1]-angles[0])/2
-        for sign in (1,-1):
+        signs=(int(np.sign(self.target_theta)),) if retry and self.theta else (1,-1)
+        for sign in signs:
             bad=np.zeros_like(blocked)
             for theta in sign*angles:
-                bad |= blocked_centers(self.grid,self.points,parts,self.center,theta,margin+extra)
+                bad |= blocked_centers(grid,points,parts,origin,theta,margin+extra,True)
             self.turn_masks.append(bad)
             for cell,cost in dist.items():
-                xy=self.grid.world(cell); delta=xy-self.center
-                if bad[cell] or np.linalg.norm(delta)>self.radius: continue
+                xy=grid.world(cell); delta=xy-origin
+                if bad[cell] or np.linalg.norm(delta)>self.radius or np.linalg.norm(xy-self.center)>self.radius: continue
                 # Stay within mapped bounds for all rotation samples.
                 if np.any(abs(xy-self.center)+rad+margin>4.): continue
                 human_cost=0. if human is None else 1.25*np.linalg.norm(xy-human)
@@ -363,23 +451,27 @@ class FormationTurn:
                 key=(score,cost,0 if sign==1 else 1,cell)
                 candidates.append(dict(center_world_xy=xy.tolist(),sign=sign,cost=float(cost),score=float(score)))
                 if best is None or key<best[0]: best=(key,cell,sign)
-        self.result.update(observed_obstacle_points=len(self.points),formation_radius_m=float(rad),
+        self.result.update(observed_obstacle_points=len(self.points),planning_samples=len(points),
+            formation_radius_m=float(rad),
             human_hint_world_xy=None if human is None else human.tolist(),
             human_hint_method="optional head RGB-D skin cluster; unverified",
             reachable_cells=len(dist),feasible_turn_candidates=len(candidates),
             best_candidates=sorted(candidates,key=lambda x:x["score"])[:20],
             planning_margin_m=float(margin),rotation_interpolation_margin_m=float(extra),
-            initial_span_m=self.span,initial_midpoints_world_m=m.tolist())
+            initial_span_m=self.span,initial_midpoints_world_m=self.m0.tolist())
         if best is None:
             self.fail("No reachable turnaround within bounded observed map"); return
         _,cell,sign=best
         path=[cell]
         while path[-1]!=start: path.append(prev[path[-1]])
         path=simplify(path[::-1])
-        self.waypoints=[self.grid.world(c)-self.center for c in path[1:]]
-        self.turn_center=self.grid.world(cell)
+        self.leg=0; self.progress=0.
+        self.plan_start=origin.copy()
+        self.offset=origin-self.center
+        self.waypoints=[grid.world(c)-self.center for c in path[1:]]
+        self.turn_center=grid.world(cell)
         self.target_theta=sign*self.angle
-        self.leg_start=np.zeros(2)
+        self.leg_start=self.offset.copy()
         self.result.update(turn_center_world_xy=self.turn_center.tolist(),
             planned_rotation_deg=float(np.degrees(self.target_theta)),
             translation_waypoints_world_xy=[(self.center+x).tolist() for x in self.waypoints])
@@ -411,8 +503,21 @@ class FormationTurn:
                     lo=w.min(axis=0); hi=w.max(axis=0)
                     if name in ("base","column","head"):
                         radius=.18 if name=="column" else .22
+                        if self.turn_active and name=="column":
+                            radius=column_radius(v)
                         c=w[:,:2].mean(axis=0); lo[:2]=c-radius; hi[:2]=c+radius
                     hit=inside_box(points,lo-margin,hi+margin)
+                    if self.turn_active and name=="column" and hit.any():
+                        ids=np.flatnonzero(hit)
+                        hits=column_hits(points[ids],c,radius+margin)
+                        hit[ids]=hits
+                        if not hits.all():
+                            j=int(ids[~hits][0])
+                            self.result["last_column_corner_clear"]=dict(step=self.total,robot=i,
+                                fraction=f,axis_world_xy=c.tolist(),radius_with_margin_m=float(radius+margin),
+                                point_world_m=points[j].tolist(),source=self.sources[j].tolist(),
+                                observation_step=int(self.source_steps[j]),
+                                distance_m=float(np.linalg.norm(points[j,:2]-c)))
                     if np.any(hit):
                         self.last_collision=dict(step=self.total,robot=i,component=name,fraction=f,
                             point_count=int(hit.sum()),points_world_m=points[hit][:50].tolist(),
@@ -474,6 +579,26 @@ class FormationTurn:
         self.total+=1; self.n+=1
         m,local,c=self.measure(obs)
         if not self.guard(obs,m,local,c): return a
+        if self.phase=="turn_replan":
+            # Zero base/arm commands preserve grip intent. Keep checking the
+            # original bilateral guards while both bases decelerate.
+            if self.total-self.last_map>=5: self.refresh(obs)
+            twist=np.asarray(obs["base_twist_world"],float)
+            quiet=(min(c)>=8 and np.max(np.linalg.norm(twist[:,:3],axis=1))<.02
+                   and np.max(np.linalg.norm(twist[:,3:],axis=1))<.05)
+            if self.stable.update(quiet):
+                if self.last_map!=self.total: self.refresh(obs)
+                if self.mask.runtime_hold:
+                    self.fail("Invalid robot geometry during turn replan"); return a
+                self.plan_turn(obs,m,True)
+                entry=self.result["replans"][-1]
+                entry.update(settled_step=self.total,outcome=self.phase)
+                if self.phase!="failure":
+                    entry.update(new_center_world_xy=self.turn_center.tolist(),
+                                 waypoints=self.result["translation_waypoints_world_xy"])
+            elif self.n>=60:
+                self.fail("Formation did not settle for turn replan")
+            return a
         if self.phase=="g5_reobserve":
             # Keep the grippers latched and remeasure while stationary. A
             # transient loss of cloth evidence must not authorize departure.
@@ -536,6 +661,21 @@ class FormationTurn:
                         refreshed=self.last_collision,waiting=stale_only))
                 if stale_only and self.total-self.blocked_since<=self.memory.ttl+5:
                     return np.zeros_like(a)
+                # Only a predicted environmental conflict can trigger a
+                # detour. Never retry current contact, inter-robot overlap,
+                # or the approach/dressing controllers sharing this class.
+                hit=self.last_collision
+                if (self.turn_active and self.phase in ("g5_translate","g6_rotate")
+                    and hit["fraction"]>0 and "partner_component" not in hit
+                    and self.replans<2):
+                    self.replans+=1
+                    self.result.setdefault("replans",[]).append(dict(
+                        step=self.total,phase=self.phase,initial=first,refreshed=hit,
+                        old_center_world_xy=self.turn_center.tolist(),
+                        rotation_deg=float(np.degrees(self.theta))))
+                    self.blocked_since=None
+                    self.change("turn_replan")
+                    return np.zeros_like(a)
                 self.fail("Observed obstruction in live formation sweep"); return np.zeros_like(a)
             self.sweep_rechecks.append(dict(step=self.total,initial=first,cleared_on_refresh=True))
         if self.blocked_since is not None:
@@ -545,7 +685,7 @@ class FormationTurn:
 
     def save_debug_map(self,obs,path):
         if self.plan_blocked is None: return
-        g=self.grid
+        g=self.plan_grid or self.grid
         im=np.full((g.n,g.n,3),[44,44,44],np.uint8)
         im[g.seen]=[90,90,90]
         im[self.plan_blocked]=[160,55,55]
@@ -557,7 +697,7 @@ class FormationTurn:
             im[max(0,u-r):min(g.n,u+r+1),max(0,v-r):min(g.n,v+r+1)]=color
         mark(self.center,[255,255,255],2)
         if hasattr(self,"waypoints"):
-            prev=self.center
+            prev=getattr(self,"plan_start",self.center)
             for d in self.waypoints:
                 end=self.center+d
                 for xy in np.linspace(prev,end,max(2,int(np.linalg.norm(end-prev)/.02)+1)):

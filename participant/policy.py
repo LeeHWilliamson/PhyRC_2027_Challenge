@@ -144,6 +144,8 @@ class Sequence:
             name, factory, cap = self.stages[self.index]
             if self.child is None:
                 self.child = factory(dict(self.params))
+                if name == "turn" and isinstance(self.child, FormationTurn):
+                    self.child.turn_memory = self.human_memory
                 if isinstance(self.child, HumanApproach):
                     reference = self.human_memory.consensus()
                     self.event("early_human", status=reference["status"], views=reference["view_counts"])
@@ -168,7 +170,17 @@ class Sequence:
                 watch = name in ("pregrasp","second_grasp")
                 if watch:
                     prior = len(child.result.get("alignment_warnings",[]))
+                turning = name == "turn" and isinstance(child, FormationTurn)
+                if turning:
+                    prior_phase = child.phase
                 a = np.asarray(child(obs), dtype=np.float32)
+                if turning and prior_phase != child.phase:
+                    if child.phase == "turn_replan":
+                        self.event("replan_stop", attempt=child.replans,
+                                   component=child.last_collision["component"])
+                    elif prior_phase == "turn_replan":
+                        self.event("replan_result", attempt=child.replans, outcome=child.phase,
+                                   center=child.result["replans"][-1].get("new_center_world_xy"))
                 if watch:
                     for warning in child.result.get("alignment_warnings",[])[prior:]:
                         self.event("alignment_warning", **warning)
@@ -199,6 +211,10 @@ class Sequence:
                 if report["status"] != "provisional":
                     return self.fail("no unambiguous bilateral hand estimate")
                 self.params["hand_reference"] = report
+            if name == "turn" and isinstance(child, FormationTurn):
+                self.event("turn_summary", replans=child.replans,
+                    human_estimates=child.result.get("turn_human_estimates",[]),
+                    last_corner_clear=child.result.get("last_column_corner_clear"))
             self.event("settled")
             if self.index + 1 == len(self.stages):
                 self.outcome = "success"

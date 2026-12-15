@@ -62,7 +62,7 @@ class CheckpointTests(unittest.TestCase):
         self.addCleanup(d.cleanup)
         self.path=Path(d.name)
         self.args=SimpleNamespace(controller=runner.ROOT/"participant/policy.py",slot=None,
-            seed=47,debug_views=False,contact_diagnostics=False,log_every=40,steps=240,
+            seed=47,debug_views=False,contact_diagnostics=False,cloth_load_diagnostics=False,log_every=40,steps=240,
             save_milestones=True,save_failure=False,save_success=False,resume_milestone=False)
         self.module=runner.load_controller(self.args.controller)
         stages=[(name,Stage,1) for name in MILESTONES]+[("widen",Stop,1)]
