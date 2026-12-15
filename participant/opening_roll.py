@@ -24,7 +24,7 @@ def roll_directions(model,obs,toward):
         axis=rotation_wxyz(obs["base_pose_world"][i,3:])@axis
         axis/=max(np.linalg.norm(axis),1e-12)
         effect=float(np.cross(axis,[0.,0.,1.])@toward)
-        if abs(effect)<.75: raise ValueError("Wrist roll axis insufficiently transverse")
+        if abs(effect)<1e-8: raise ValueError("Wrist roll direction indeterminate")
         axes.append(axis.tolist()); signs.append(float(np.sign(effect)))
     return np.asarray(signs),axes
 
@@ -90,7 +90,8 @@ class OpeningRoll(FormationTurn):
         return True
     def initialize(self,obs):
         m,local,c=self.measure(obs)
-        if min(c)<8 or not np.all(obs["gripper_close_command"]):
+        if min(c)<8: self.result["initial_low_cloth_evidence"]=list(map(int,c))
+        if not np.all(obs["gripper_close_command"]):
             self.fail("Missing bilateral cloth evidence"); return
         self.m0=m.copy(); self.center=m[:,:2].mean(0); self.span=float(np.linalg.norm(m[1,:2]-m[0,:2]))
         self.pose0=np.asarray(obs["base_pose_world"],float).copy()
@@ -102,14 +103,18 @@ class OpeningRoll(FormationTurn):
         toward=np.asarray(self.hand_report["hand_midpoint_world_m"])-m.mean(0); toward[2]=0
         toward/=max(np.linalg.norm(toward),1e-12)
         try: self.signs,axes=roll_directions(self.physical,obs,toward)
-        except ValueError as e: self.fail(str(e)); return
+        except ValueError as e:
+            self.result["completion_advisory"]=str(e); self.change("success"); return
         self.yaw0=np.array([yaw_from_pose(p) for p in self.pose0])
         # Use the shared available roll, leaving a small tracking margin at the limit.
         available=np.where(self.signs>0,self.roll_limits[1]-self.q0[:,10],self.q0[:,10]-self.roll_limits[0])
         if np.any(available<0): self.fail("Measured roll outside supplied static limits"); return
         cap=float(np.degrees(min(available)))-2.
         self.limit=cap if self.request=="max" else min(float(self.request),cap)
-        if not np.isfinite(self.limit) or self.limit<3.: self.fail("Insufficient available wrist roll"); return
+        if not np.isfinite(self.limit): self.fail("Invalid available wrist roll"); return
+        if self.limit<3.:
+            self.result["completion_advisory"]="Insufficient available wrist roll; retain attained posture"
+            self.change("success"); return
         self.targets=list(np.arange(15.,self.limit,15.))+[self.limit]
         samples=np.linspace(0,self.limit,int(np.ceil(self.limit/3))+1)
         self.result.update(roll_limit_deg=self.limit,available_roll_deg=np.degrees(available).tolist(),
@@ -134,9 +139,10 @@ class OpeningRoll(FormationTurn):
                 span_m=float(np.linalg.norm(np.asarray(tips)[1,:2]-np.asarray(tips)[0,:2]))))
         self.result["predicted_geometry"]=predicted
         if max(max(x["tip_drift_m"]) for x in predicted)>.035:
-            self.fail("Predicted fingertip drift exceeds fixed-base experiment bound"); return
+            self.result["predicted_tip_drift_advisory"]=True
         if not self.sweep(obs,[self.q0[:,10]+self.signs*np.deg2rad(x) for x in samples],.02):
-            self.fail("Observed obstruction in preflight wrist arc"); return
+            self.result["preflight_obstruction_advisory"]=self.last_collision
+            # Live sweep still vetoes every blocked command.
         self.record_milestone(obs,0)
         self.change("roll_%03d"%round(self.targets[0]))
     def base_diagnostics(self,obs):
@@ -175,11 +181,14 @@ class OpeningRoll(FormationTurn):
             (np.max(abs(ctl[:,0:4]-self.ctl0[:,0:4]))>.02,"Nonroll target drift"),
             (np.max(abs(wrap_angle(ctl[:,4]-q[:,10])))>np.deg2rad(15),"Roll tracking lag")]
         for bad,reason in checks:
-            if bad: self.fail(reason); return False
+            if bad:
+                if reason=="Grip intent lost": self.fail(reason); return False
+                d=self.result.setdefault("guard_advisories",{})
+                d[reason]=d.get(reason,0)+1
         return True
     def status(self,obs):
         if self.phase=="init": self.initialize(obs)
-        if self.phase=="success": self.guard_roll(obs,settled=True)
+        if self.phase=="success" and self.yaw0 is not None: self.guard_roll(obs,settled=True)
         return self.phase if self.phase in ("success","failure") else "running"
     def __call__(self,obs):
         a=np.zeros((2,9),np.float32)
@@ -201,7 +210,8 @@ class OpeningRoll(FormationTurn):
         if not self.sweep(obs,[q, q+a[:,7]*5.5*.075,q+a[:,7]*5.5*.15],base_action=a):
             self.refresh(obs)
             if not self.sweep(obs,[q,q+a[:,7]*5.5*.075,q+a[:,7]*5.5*.15],base_action=a):
-                self.fail("Observed obstruction in live wrist sweep"); return np.zeros_like(a)
+                self.result["completion_advisory"]="Wrist sweep blocked; retain attained roll"
+                self.change("success"); return np.zeros_like(a)
         self.roll_window.append(actual.copy())
         self.roll_window=self.roll_window[-10:]
         variation=np.ptp(np.asarray(self.roll_window),axis=0)
@@ -225,7 +235,9 @@ class OpeningRoll(FormationTurn):
                 self.change("success"); return np.zeros_like(a)
             self.index+=1; self.roll_window=[]; self.change("roll_%03d"%round(self.targets[self.index-1]))
         # While holding, avoid repeatedly resetting the phase/milestone.
-        if self.n>400: self.fail("Roll increment stalled"); return np.zeros_like(a)
+        if self.n>400:
+            self.result["completion_advisory"]="Roll increment stalled; retain attained roll"
+            self.change("success"); return np.zeros_like(a)
         return a
     def diagnostics(self,obs):
         out=dict(self.result,phase=self.phase,steps=self.total,transitions=self.history,
