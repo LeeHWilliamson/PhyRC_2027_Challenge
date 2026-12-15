@@ -151,6 +151,10 @@ class InsertionWiden(FormationTurn):
                                 self.contact_events.append(dict(step=self.total,robot=i,component=name,
                                     point_world_m=self.points[j].tolist(),source=self.sources[j].tolist(),
                                     source_step=int(self.source_steps[j]),rgb=row.get("rgb"),**evidence))
+                    advisory=getattr(self,"advisory_hand_hit",None)
+                    if advisory is not None and name in DISTAL and np.any(hit):
+                        for j in np.flatnonzero(hit):
+                            if advisory(i,name,int(j),float(dt),prospective): hit[j]=False
                     if np.any(hit):
                         self.last_collision=dict(step=self.total,robot=i,component=name,horizon_s=dt,
                             points_world_m=self.points[hit][:30].tolist(),sources=self.sources[hit][:30].tolist(),
