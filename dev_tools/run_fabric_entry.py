@@ -13,6 +13,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("slot", type=Path)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--forearm", action="store_true",
+                        help="Target 30 cm past hand center and observe for 3 s after opening")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--wrist-test", action="store_true", help="Left wrist, release, front collar lift and stop")
     mode.add_argument("--resume-wrist", action="store_true",
@@ -20,6 +22,8 @@ def main():
     mode.add_argument("--left-first", action="store_true", help="Run staggered insertion instead of depth alignment")
     args = parser.parse_args()
     args.wrist_test = args.wrist_test or args.resume_wrist
+    if args.forearm and not args.wrist_test:
+        parser.error("--forearm requires --wrist-test or --resume-wrist")
     probe = "wrist_retention" if args.wrist_test else "left_first" if args.left_first else "fabric_entry"
     slot = args.slot.resolve(strict=True)
     rel = slot.relative_to((ROOT / "output").resolve())
@@ -44,6 +48,9 @@ def main():
                   hand_reference=hands, insertion_speed_m_s=.25)
     if args.resume_wrist:
         params["resume_wrist_advance"] = True
+    if args.forearm:
+        params["forearm_test"] = True
+        print("Forearm replay: 30 cm grip target, 3 s observation, 18 cm collar lift")
     folder = Path("output/experiments") / f"{probe}_{time.time_ns()}"
     print("Input", rel, "Output", folder, flush=True)
     if args.dry_run:

@@ -42,3 +42,5 @@ Use [PIPELINE.md](PIPELINE.md) for stage order and [DEV_STATE.md](DEV_STATE.md) 
 [Left-first probe](dev_tools/left_first.py) is an optional [roll replay](PIPELINE.md#left-first-insertion-probe) only. Run `python3 dev_tools/test_left_first.py` for offline kinematic checks.
 
 [Wrist retention test](dev_tools/wrist_retention.py) reuses ContactTolerantInsertion and RearNecklineGrasp in an isolated [roll replay](PIPELINE.md#wrist-retention-replay). Offline checks run with `python3 dev_tools/test_wrist_retention.py`.
+
+The [forearm comparison](PIPELINE.md#forearm-retention-comparison) uses the same launcher with `--forearm`. Omitting it preserves the 14 cm wrist target and one-second observation.

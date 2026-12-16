@@ -15,15 +15,16 @@ from bilateral_insertion import BilateralInsertion
 
 
 class TestWrist(unittest.TestCase):
-    def exercise(self, left, blocked=False, missing=False, stuck=False):
+    def exercise(self, left, blocked=False, missing=False, stuck=False, deep=False, resumed=False):
         path = PART / "stretch.json"
         params = json.loads(path.read_text())
         params.update(robot_mask_model_path=str(path), hand_reference={})
+        params["forearm_test"] = deep
         probe = make_controller(params)
         probe.reset()
         c = probe.advance
         c.R = np.eye(3)
-        c.origin = np.array([0., .16, 0.])
+        c.origin = np.array([0., -.116 if resumed else .16, 0.])
         c.hl = np.zeros((2, 3))
         c.yaw0 = np.zeros(2)
         c.side_order = [1-left, left]
@@ -54,11 +55,14 @@ class TestWrist(unittest.TestCase):
             for _ in range(400):
                 if probe.status(obs) != "running":
                     break
+                waiting = probe.stage == "after_release"
                 a = probe(obs)
+                if waiting:
+                    self.assertFalse(a.any())
                 self.assertTrue(np.isfinite(a).all() and np.max(abs(a)) <= 1.)
                 self.assertFalse(np.any(a[1-left]))
                 if a[left, 8] < 0:
-                    self.assertGreaterEqual(c.depth(obs), .125)
+                    self.assertGreaterEqual(c.depth(obs), .29 if deep else .125)
                 if a[left, 8] and not stuck:
                     obs["gripper_close_command"][left] = a[left, 8] > 0
                 obs["base_twist_world"][:, :2] = a[:, :2]*.616
@@ -70,6 +74,11 @@ class TestWrist(unittest.TestCase):
             self.assertEqual(probe.collar is None, blocked or stuck)
             return
         self.assertEqual(probe.status(obs), "unverified", probe.events)
+        steps = {e["stage"]: e["step"] for e in probe.events}
+        self.assertEqual(steps["collar"] - steps["after_release"], 60 if deep else 20)
+        if deep:
+            self.assertEqual([r["elapsed_s"] for r in probe.release_samples], [.5, 1., 1.5, 2., 2.5])
+            self.assertAlmostEqual(c.distance, .184 if resumed else .46)
         self.assertGreater(probe.events[-1]["achieved_lift_m"], .16)
         self.assertFalse(probe(obs).any())
         json.dumps(probe.events, allow_nan=False)
@@ -115,6 +124,15 @@ class TestWrist(unittest.TestCase):
         a = c.base_commands({"base_pose_world": p}, None, .25)
         self.assertGreater(a[0, 1], 0)
         self.assertFalse(a[1].any())
+
+    def test_forearm_from_roll(self):
+        self.exercise(0, deep=True)
+
+    def test_forearm_from_partway(self):
+        self.exercise(1, deep=True, resumed=True)
+
+    def test_forearm_block(self):
+        self.exercise(0, deep=True, blocked=True)
 
     def test_left_zero(self):
         self.exercise(0)

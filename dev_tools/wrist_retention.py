@@ -7,7 +7,11 @@ from rear_neckline_grasp import RearNecklineGrasp
 
 class WristAdvance(ContactTolerantInsertion):
     # Experimental distance along the public hand-frame forward axis.
-    past_center = .14
+    def __init__(self, params):
+        self.past_center = .30 if params.get("forearm_test") else .14
+        # Preserve the original approach allowance plus the extra 16 cm.
+        self.travel_limit = .40 + (self.past_center - .14)
+        super().__init__(params)
 
     def begin_entry(self, obs):
         super().begin_entry(obs)
@@ -16,7 +20,7 @@ class WristAdvance(ContactTolerantInsertion):
         gap = self.past_center - self.depth(obs)
         # Leave room for the bilateral parent's 12 mm completion tolerance on
         # a short checkpoint restart. The actual stop below uses gripper depth.
-        self.distance = float(np.clip(gap, .025, .40))
+        self.distance = float(np.clip(gap, .025, self.travel_limit))
         self.result.update(left_robot=self.left, right_robot=self.right,
                            advance_distance_m=self.distance, target_depth_m=self.past_center,
                            left_initial_gap_m=float(gap-self.past_center))
@@ -36,7 +40,7 @@ class WristAdvance(ContactTolerantInsertion):
         # Base yaw and arm compliance change the grip offset during travel.
         # Feed the same public FK measurement into both command and stop.
         remaining = self.past_center - self.depth(obs)
-        limit = min(.40, self.distance + .04)
+        limit = min(self.travel_limit, self.distance + .04)
         target[self.left] += np.clip(traveled + remaining, 0., limit) * direction
         a = super().base_commands(obs, target, min(cap, .15))
         a[self.right] = 0.
@@ -46,6 +50,7 @@ class WristAdvance(ContactTolerantInsertion):
 class WristRetention:
     def __init__(self, params):
         self.params = dict(params, hem_lift_m=.18)
+        self.observe_ticks = 60 if params.get("forearm_test") else 20
         self.advance = WristAdvance(self.params)
         self.reset()
 
@@ -55,11 +60,15 @@ class WristRetention:
         self.stage = "entry"
         self.ticks = self.step = 0
         self.events = []
+        self.release_samples = []
         self.reason = None
         self.max_drift = 0.
 
     @property
     def phase(self):
+        if self.stage == "after_release" and self.observe_ticks == 60:
+            # stage_runner captures debug views whenever this label changes.
+            return f"after_release_{self.ticks // 10 * 500:04d}ms"
         if self.stage == "entry":
             return self.advance.phase
         if self.stage == "collar":
@@ -154,7 +163,10 @@ class WristRetention:
         if self.stage == "after_release":
             if closed[c.left]:
                 return self.stop("Released gripper closed unexpectedly")
-            if self.ticks >= 20:
+            if self.ticks % 10 == 0 and self.ticks < self.observe_ticks:
+                self.release_samples.append(dict(step=self.step, elapsed_s=self.ticks / 20.,
+                                                 hands=c.entry_sample(obs)))
+            if self.ticks >= self.observe_ticks:
                 self.collar = RearNecklineGrasp(self.params)
                 self.change("collar", hands=c.entry_sample(obs))
             return zero
@@ -169,6 +181,9 @@ class WristRetention:
         child = self.collar if self.collar is not None else self.advance
         d = child.diagnostics(obs)
         d["wrist_test"] = dict(events=self.events, phase=self.phase, reason=self.reason,
+                               target_depth_m=self.advance.past_center,
+                               observe_ticks=self.observe_ticks,
+                               release_samples=self.release_samples,
                                max_stationary_base_drift_m=self.max_drift,
                                left_robot=self.advance.result.get("left_robot"),
                                retention_verified=False)
