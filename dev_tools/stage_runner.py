@@ -178,6 +178,20 @@ def trial(env, module, params, args, folder, index):
                 if views is not None and (steps == 0 or phase != last_phase):
                     safe_phase = "".join(c if c.isalnum() or c in "_-" else "_" for c in phase)[:60]
                     capture_debug(f"{steps:04d}_{safe_phase}")
+                if getattr(args,"probe_checkpoints",False) and phase.startswith("sample_") and phase!=last_phase:
+                    # Development-only: save the settled observation before its
+                    # next action. Neither slot nor external views enter policy.
+                    label = f"{steps:06d}_{phase}"
+                    dest = folder / "probe_samples" / label
+                    dest.mkdir(parents=True, exist_ok=False)
+                    snapshot(dest, "observation", obs)
+                    saved = save_slot(env, dest, "probe")
+                    report.setdefault("probe_checkpoints", []).append(dict(
+                        step=steps, phase=phase, folder=str(dest), saved=saved))
+                    write_json(dest / "state.json", dict(
+                        step=steps, phase=phase, hand_reference=params.get("hand_reference"),
+                        slot_sha256=sha(dest/"slot_probe.npz") if saved else None))
+                    write_json(folder / "report.json", report)
                 last_phase = phase
                 if getattr(args,"hand_coverage",False) and (steps%10==0 or phase!=coverage_last_phase or status!="running"):
                     coverage_last_phase=phase
@@ -319,6 +333,7 @@ def main():
     p.add_argument("--log-every", type=int, default=10)
     p.add_argument("--snapshot-every", type=int, default=0,
                    help="Save public observation NPZ every N steps; 0 disables")
+    p.add_argument("--probe-checkpoints", action="store_true", help="Save development slots and public observations on sample_ phase entry")
     p.add_argument("--save-success", action="store_true")
     p.add_argument("--save-failure", action="store_true", help="Save terminal non-success state for local inspection, without settling")
     p.add_argument("--settle-steps", type=int, default=20)
