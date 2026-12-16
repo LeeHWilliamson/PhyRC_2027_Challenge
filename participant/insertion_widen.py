@@ -171,6 +171,10 @@ class InsertionWiden(FormationTurn):
                             observation_counts=[int(self.memory_rows[j]["count"]) for j in np.flatnonzero(hit)[:30]],
                             age_ticks=[int(self.total-self.source_steps[j]) for j in np.flatnonzero(hit)[:30]],
                             clear_counts=[int(self.memory_rows[j].get("clear_count",0)) for j in np.flatnonzero(hit)[:30]])
+                        evidence=getattr(self,"hand_advisory_evidence",None)
+                        if evidence is not None:
+                            self.last_collision["hand_advisory_rejections"]=[
+                                evidence(i,name,int(j)) for j in np.flatnonzero(hit)[:30]]
                         return False
                     bb.append((name,lo,hi))
                 boxes.append(bb)
