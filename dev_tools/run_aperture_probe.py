@@ -51,7 +51,9 @@ def main():
     for row in d.get("aperture_samples",[]):
         m=row.get("metrics")
         heights=[round(100*s["height_m"],2) if s is not None else None for s in m["sides"]] if m else None
-        print(row["step"],row["label"],row["outcome"],"height cm",heights,
+        gm=row.get("garment_metrics")
+        shape=[round(100*x["height_m"],2) if x is not None else None for x in gm["sides"]] if gm else None
+        print(row["step"],row["label"],row["outcome"],"garment height cm",shape,"hand height cm",heights,
               "span cm",round(100*row["grip_span_m"],2),"coverage m",row["lateral_coverage_m"])
     print("Snapshots and slots:",trial/"probe_samples")
 
