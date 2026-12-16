@@ -10,6 +10,11 @@ from insertion_alignment import frame
 
 
 class LowerSideGrip(SideRegrasp):
+    def __call__(self, obs):
+        if self.phase == "init" and self.cal.get("resume_lower"):
+            self.initialize(obs)
+        return super().__call__(obs)
+
     def initialize(self, obs):
         if self.cal.get("resume_lower"):
             self.resume_selection(obs)
