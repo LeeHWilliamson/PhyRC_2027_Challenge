@@ -116,8 +116,10 @@ class HumanMemory:
             out["reason"]="inconsistent views"
         else:
             out["status"]="provisional"
-            # Diagnostic only. Precision alignment still needs fresh G7 hands.
+            # Preserve raw episode-local proposals from the accepted pose cluster.
             out["early_hands"]=fuse_proposals((r["tick"],r["hands"]) for r in best)
+            out["early_hand_proposals"]=[dict(tick=r["tick"], proposals=r["hands"])
+                                         for r in best]
         return out
 
     def report(self):
