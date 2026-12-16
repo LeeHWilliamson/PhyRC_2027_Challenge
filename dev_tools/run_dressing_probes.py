@@ -1,12 +1,22 @@
 """One paired advance or one uninterrupted insertion run per selected roll seed."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "output"
+
+
+def prepare_batch(root):
+    # run.sh uses UID 1234 with the host's primary group. The host creates
+    # the batch directory before run.sh sets its own umask.
+    root.mkdir(parents=True)
+    if root.stat().st_gid != os.getgid():
+        os.chown(root, -1, os.getgid())
+    root.chmod(0o770)
 
 
 def valid_hands(hands):
@@ -110,7 +120,7 @@ def main():
     print("Planned", [j[0] for j in jobs], "Results", root, flush=True)
     if args.dry_run:
         return
-    root.mkdir(parents=True)
+    prepare_batch(root)
     rows = []
     for label, slot, hands, front in jobs:
         row = run(slot, hands, root/label, front)

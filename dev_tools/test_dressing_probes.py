@@ -1,4 +1,5 @@
 """Offline roll discovery, handoff and paired motion checks."""
+import os
 import hashlib
 import json
 from pathlib import Path
@@ -10,7 +11,7 @@ from unittest.mock import patch
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "participant"))
-from run_dressing_probes import rolls, paired_input
+from run_dressing_probes import rolls, paired_input, prepare_batch
 from sequential_entry import SequentialEntry
 from geometry import rotation_wxyz
 import test_right_entry
@@ -19,6 +20,20 @@ import test_right_entry
 class TestDressingProbes(unittest.TestCase):
     def fixture(self, front=0):
         return test_right_entry.TestRightEntry().setup_probe(front, z=1.19)
+
+    def test_host_batch_allows_container_group(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)/"batch"
+            old = os.umask(0o022)
+            try:
+                prepare_batch(root)
+            finally:
+                os.umask(old)
+            self.assertEqual(root.stat().st_gid, os.getgid())
+            self.assertEqual(root.stat().st_mode & 0o777, 0o770)
+            self.assertFalse((root/"paired").exists())
+            with self.assertRaises(FileExistsError):
+                prepare_batch(root)
 
     def test_paired(self):
         for f in (0, 1):
