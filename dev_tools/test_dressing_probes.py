@@ -45,6 +45,8 @@ class TestDressingProbes(unittest.TestCase):
                 if c.status(obs) != "running":
                     break
                 a = c(obs)
+                if c.phase not in ("paired_150mm", "unverified"):
+                    self.assertTrue(a.any(axis=1).all())
                 self.assertFalse(a[:, 2:].any())
                 for i, pose in enumerate(obs["base_pose_world"]):
                     v = rotation_wxyz(pose[3:]) @ np.r_[a[i, :2]*.616, 0.]
@@ -54,8 +56,39 @@ class TestDressingProbes(unittest.TestCase):
                     pose[:3] += v*.05
                     grips[i] += v*.05
             self.assertEqual(c.status(obs), "unverified")
-            self.assertEqual(len(c.milestones), 3)
-            np.testing.assert_allclose(grips[:, 1]-start[:, 1], .06, atol=.003)
+            self.assertEqual([m["phase"] for m in c.milestones],
+                             [f"paired_{i:03d}mm" for i in range(30, 151, 30)])
+            np.testing.assert_allclose(grips[:, 1]-start[:, 1], .15, atol=.001)
+
+    def test_v10_boundary_jitter(self):
+        c, obs, grips = self.fixture()
+        c.traverse = True
+        c.status(obs)
+        start = grips.copy()
+        for i in range(100):
+            grips[:, 1] = start[:, 1] + np.array([.036942, .037144])[::(-1)**i]
+            self.assertTrue(c(obs).any(axis=1).all())
+        self.assertEqual(c.phase, "paired_030mm")
+        self.assertEqual(len(c.milestones), 1)
+
+    def test_end_latches_despite_recoil(self):
+        c, obs, grips = self.fixture()
+        c.traverse = True
+        c.status(obs)
+        grips[:, 1] += .1495
+        self.assertFalse(c(obs).any())
+        grips[:, 1] -= .003
+        for _ in range(10):
+            self.assertFalse(c(obs).any())
+        self.assertEqual(c.status(obs), "unverified")
+
+    def test_paired_travel_budget(self):
+        c, obs, _ = self.fixture()
+        c.traverse = True
+        c.status(obs)
+        obs["base_pose_world"][0, 1] += .181
+        self.assertFalse(c(obs).any())
+        self.assertIn("partial_motion", c.result)
 
     def test_leader_waits_and_block_stops_both(self):
         c, obs, grips = self.fixture()

@@ -44,40 +44,53 @@ class RightEntry(BilateralInsertion):
                            limitation="Grip targets only. Inspect fabric and both hands.")
         if self.traverse:
             self.target_z = z  # Hold the restored lift setpoint, do not re-lift.
-            self.target_depth = depth + .06
+            self.paired_goal = .15
+            self.target_depth = depth + self.paired_goal
             self.result.update(target_z_m=z, target_depth_m=self.target_depth,
                                paired_traversal=True)
-            self.paired_goal = .02
-            self.change("paired_020mm")
+            self.next_view_mm = 30
+            self.change("paired_000mm")
         else:
             self.next_increment(z, True)
 
     def paired_step(self, obs, grips, p, still):
-        # Both projections use the same world direction, even when robot
-        # headings differ. Pause the leader while the trailing grip catches up.
-        zero = np.zeros((2, 9), np.float32)
+        # Compare displacements, not absolute positions of the two grasps.
+        a = np.zeros((2, 9), np.float32)
         forward = (grips-self.m0) @ self.R[1]
         base = (p[:, :2]-self.pose0[:, :2]) @ self.R[1, :2]
-        self.result.update(grip_progress_m=forward.tolist(), base_progress_m=base.tolist())
-        remaining = self.paired_goal-forward
-        a = zero.copy()
-        for i in (0, 1):
-            if remaining[i] > .003:
-                speed = min(.03, 4.*remaining[i], max(0., .03-4.*(forward[i]-min(forward))))
-                local = rotation_wxyz(p[i, 3:]).T @ self.R[1]
-                a[i, :2] = local[:2]*speed/.616
-        if not self.sweep(obs, a):
-            self.fail("Paired advance command veto")
-            return zero
-        if self.stable.update(max(remaining) <= .003 and still):
+        lagging = float(min(forward))
+        self.result.update(grip_progress_m=forward.tolist(), base_progress_m=base.tolist(),
+                           grip_lead_m=float(np.ptp(forward)))
+        # Latch the endpoint once. Recoil during observation cannot restart motion.
+        if self.phase in ("paired_150mm", "observe"):
+            if self.stable.update(still):
+                self.change("unverified")
+            return a
+        # stage_runner captures each phase change. Intermediate labels only
+        # request a view; the velocity command continues on that same tick.
+        done = lagging >= self.paired_goal - .001
+        if lagging >= self.next_view_mm / 1000. or done:
+            mark = 150 if done else self.next_view_mm
+            self.change(f"paired_{mark:03d}mm")
             self.milestones.append(dict(step=self.total, phase=self.phase,
                                         grip_progress_m=forward.tolist(), z_m=grips[:, 2].tolist()))
-            if self.paired_goal >= .06:
-                self.change("observe")
-            else:
-                self.paired_goal += .02
-                self.change("paired_%03dmm" % round(1000*self.paired_goal))
-            return zero
+            self.next_view_mm += 30
+        if done:
+            return a
+        # Allow one extra view interval of base travel for compliance. Report
+        # partial motion if the bases move without carrying the grips along.
+        if max(self.result["front_travel_m"], self.result["right_travel_m"]) >= self.paired_goal + .03:
+            self.result["partial_motion"] = "Paired base travel budget reached"
+            self.change("observe")
+            return a
+        for i in (0, 1):
+            speed = max(0., min(.03 - 4.*(forward[i]-lagging),
+                                4.*(self.paired_goal-forward[i])))
+            local = rotation_wxyz(p[i, 3:]).T @ self.R[1]
+            a[i, :2] = local[:2]*speed/.616
+        if not self.sweep(obs, a):
+            self.fail("Paired advance command veto")
+            return np.zeros_like(a)
         return a
 
     def next_increment(self, start, lifting):
@@ -126,7 +139,7 @@ class RightEntry(BilateralInsertion):
             self.fail("Post-collar measured motion veto")
             return zero
         # Paused ticks have their own bounded budget per increment.
-        if self.n - self.pause_ticks > 80 or self.total > 550:
+        if (not self.traverse and self.n - self.pause_ticks > 80) or self.total > 550:
             self.fail("Post-collar motion stalled")
             return zero
         lifting = self.phase.startswith("raise")
@@ -135,6 +148,8 @@ class RightEntry(BilateralInsertion):
             return zero
         still = (np.max(np.linalg.norm(v[:, :2], axis=1)) < .015
                  and np.max(abs(v[:, 5])) < .03 and abs(ctl-q) < .004)
+        if self.traverse:
+            return self.paired_step(obs, grips, p, still)
         if self.phase == "observe":
             if self.stable.update(still):
                 self.change("unverified")
@@ -142,12 +157,10 @@ class RightEntry(BilateralInsertion):
         # Base displacement is a travel budget, not evidence of lost fabric.
         # Drift of the holding base is recorded above. Never chase grip lag
         # indefinitely if a moving base has already exhausted its excursion.
-        if not lifting and max(travel, front_travel if self.traverse else 0.) >= .07:
+        if not lifting and travel >= .07:
             self.result["partial_motion"] = "Base travel budget reached"
             self.change("observe")
             return zero
-        if self.traverse:
-            return self.paired_step(obs, grips, p, still)
         gap = self.goal - (z if lifting else depth)
         a = zero.copy()
         if lifting:

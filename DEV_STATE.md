@@ -6,7 +6,7 @@
 
 Optional passive hand coverage diagnostic: `COVERAGE=1 VIEWS=1 bash dev_tools/cloud.sh resume "$slot"` or add `--hand-coverage` to `run_fabric_entry.py`. Inspect `hand_coverage.jsonl` for per-camera blue fabric sector counts and sampled free space at the hand and two proximal sections. No controller feedback or threading certification; Isaac validation pending.
 
-V9 [paired traversal and other seeds](PIPELINE.md#paired-traversal-and-other-seeds). V8 reached the final right advance on 172. The holding base drifted 20.25 mm, triggering the old 20 mm stop. Offline tests passed. Both Isaac runs pending. Run one at a time.
+V11 [paired traversal](PIPELINE.md#paired-traversal-and-other-seeds) from V8 on 172. V10 stopped near 37 mm. Test continuous 15 cm travel with views every 3 cm. Inspect both arms and grip progress. Offline motion checks passed. Isaac pending. The other-seed path is unchanged.
 
 ```bash
 python3 dev_tools/run_dressing_probes.py --traverse output/experiments/right_entry_1797395719568235126/trial_0000/slot_failure.npz
