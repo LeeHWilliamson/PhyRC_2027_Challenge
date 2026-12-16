@@ -74,6 +74,24 @@ class TestWrist(unittest.TestCase):
         self.assertFalse(probe(obs).any())
         json.dumps(probe.events, allow_nan=False)
 
+    def test_grip_lag(self):
+        path = PART / "stretch.json"
+        params = json.loads(path.read_text())
+        params.update(robot_mask_model_path=str(path), hand_reference={})
+        c = make_controller(params).advance
+        c.phase = "advance"
+        c.left, c.right = 0, 1
+        c.advance_start = np.zeros((2, 2))
+        c.R = np.eye(3)
+        c.yaw0 = np.zeros(2)
+        c.distance = .3135
+        c.depth = lambda obs: .1277
+        p = np.tile([0., 0., 0., 1., 0., 0., 0.], (2, 1))
+        p[0, 1] = c.distance
+        a = c.base_commands({"base_pose_world": p}, None, .25)
+        self.assertGreater(a[0, 1], 0)
+        self.assertFalse(a[1].any())
+
     def test_left_zero(self):
         self.exercise(0)
 

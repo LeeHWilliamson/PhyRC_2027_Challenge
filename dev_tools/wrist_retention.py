@@ -14,7 +14,9 @@ class WristAdvance(ContactTolerantInsertion):
         self.right, self.left = map(int, self.side_order)
         self.stationary_start = np.asarray(obs["base_pose_world"])[self.right, :2].copy()
         gap = self.past_center - self.depth(obs)
-        self.distance = float(np.clip(gap, 0., .40))
+        # Leave room for the bilateral parent's 12 mm completion tolerance on
+        # a short checkpoint restart. The actual stop below uses gripper depth.
+        self.distance = float(np.clip(gap, .025, .40))
         self.result.update(left_robot=self.left, right_robot=self.right,
                            advance_distance_m=self.distance, target_depth_m=self.past_center,
                            left_initial_gap_m=float(gap-self.past_center))
@@ -28,7 +30,14 @@ class WristAdvance(ContactTolerantInsertion):
             return super().base_commands(obs, goal, cap, feed)
         # Override the bilateral goal before the parent's velocity and action sweeps.
         target = self.advance_start.copy()
-        target[self.left] += self.distance * self.R[1, :2]
+        direction = self.R[1, :2]
+        position = np.asarray(obs["base_pose_world"])[self.left, :2]
+        traveled = float((position - target[self.left]) @ direction)
+        # Base yaw and arm compliance change the grip offset during travel.
+        # Feed the same public FK measurement into both command and stop.
+        remaining = self.past_center - self.depth(obs)
+        limit = min(.40, self.distance + .04)
+        target[self.left] += np.clip(traveled + remaining, 0., limit) * direction
         a = super().base_commands(obs, target, min(cap, .15))
         a[self.right] = 0.
         return a
@@ -69,6 +78,14 @@ class WristRetention:
 
     def status(self, obs):
         if self.stage == "entry":
+            c = self.advance
+            if c.phase == "init" and self.params.get("resume_wrist_advance"):
+                c.initialize(obs)
+                if c.phase != "failure":
+                    c.fit_envelopes(obs)
+                    c.begin_entry(obs)
+                    self.events.append(dict(step=self.step, stage="restored_advance",
+                                            depth_m=c.depth(obs)))
             if self.advance.status(obs) == "failure":
                 self.stop(self.advance.result.get("reason", "Insertion failed"))
         elif self.stage == "collar":
@@ -99,14 +116,16 @@ class WristRetention:
         self.max_drift = max(self.max_drift, float(np.linalg.norm(
             p[c.right, :2] - c.stationary_start)))
         if self.stage == "entry":
+            if not closed[c.left]:
+                return self.stop("Left grip opened during advance")
+            if c.depth(obs) >= c.past_center - .01:
+                self.change("before_release", depth_m=c.depth(obs), hands=c.entry_sample(obs))
+                return zero
             a = c(obs)
             if c.phase == "failure":
                 return self.stop(c.result.get("reason", "Advance vetoed"))
             if c.phase != "advance":
                 return self.stop("Single-side travel stalled before wrist target")
-            if c.depth(obs) >= c.past_center - .01:
-                self.change("before_release", depth_m=c.depth(obs), hands=c.entry_sample(obs))
-                return zero
             return a
         if self.stage == "before_release":
             if not closed[c.left]:

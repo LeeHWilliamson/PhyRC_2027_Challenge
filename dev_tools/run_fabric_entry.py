@@ -15,21 +15,35 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--wrist-test", action="store_true", help="Left wrist, release, front collar lift and stop")
+    mode.add_argument("--resume-wrist", action="store_true",
+                      help="Resume a wrist travel stall from slot_failure.npz and adjacent report")
     mode.add_argument("--left-first", action="store_true", help="Run staggered insertion instead of depth alignment")
     args = parser.parse_args()
+    args.wrist_test = args.wrist_test or args.resume_wrist
     probe = "wrist_retention" if args.wrist_test else "left_first" if args.left_first else "fabric_entry"
     slot = args.slot.resolve(strict=True)
     rel = slot.relative_to((ROOT / "output").resolve())
-    state = json.loads(slot.with_name("state.json").read_text())
-    if slot.name != "slot_roll.npz" or state["stage"] != "roll":
-        parser.error("Expected a roll milestone and adjacent state.json")
-    hands = state["hand_reference"]
+    if args.resume_wrist:
+        prior = json.loads(slot.with_name("report.json").read_text())
+        wrist = prior["diagnostics"].get("wrist_test", {})
+        if (slot.name != "slot_failure.npz" or not prior.get("failure_checkpoint_saved")
+                or Path(prior["controller"]).name != "wrist_retention.py"
+                or wrist.get("reason") != "Single-side travel stalled before wrist target"):
+            parser.error("Expected a pre-release wrist travel failure")
+        hands = prior["params"]["hand_reference"]
+    else:
+        state = json.loads(slot.with_name("state.json").read_text())
+        if slot.name != "slot_roll.npz" or state["stage"] != "roll":
+            parser.error("Expected a roll milestone and adjacent state.json")
+        hands = state["hand_reference"]
     if hands["status"] != "provisional" or len(hands["hands"]) != 2:
         parser.error("Missing same-episode hand pair")
     data = json.loads((ROOT / "participant/stretch.json").read_text())
     params = {k: data[k] for k in ("head_base_from_optical", "horizontal_fov_deg", "wrist_roll_limits_deg")}
     params.update(robot_mask_model_path="/project/participant/stretch.json",
                   hand_reference=hands, insertion_speed_m_s=.25)
+    if args.resume_wrist:
+        params["resume_wrist_advance"] = True
     folder = Path("output/experiments") / f"{probe}_{time.time_ns()}"
     print("Input", rel, "Output", folder, flush=True)
     if args.dry_run:
