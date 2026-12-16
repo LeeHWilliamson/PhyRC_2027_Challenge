@@ -8,13 +8,30 @@ import numpy as np
 from run_dressing_probes import ROOT, OUTPUT, prepare_batch, valid_hands
 
 
+def restore_original_reference(slot, d, params):
+    side = 1-int(d["collar_robot"])
+    # These are public observation snapshots, not simulator state slots.
+    with np.load(slot.with_name("initial.npz"), allow_pickle=False) as initial:
+        fingers = initial["joint_position"][side,11:13].astype(float)
+    with np.load(slot.with_name("final.npz"), allow_pickle=False) as final:
+        p = final["base_pose_world"][side,:3].astype(float)
+    release = p - np.asarray(d["side_offset_m"],float) @ np.asarray(d["hand_frame_world"],float)
+    if not np.isfinite(np.r_[fingers,release,d["old_side_grip_m"]]).all():
+        parser.error("Invalid saved public release reference")
+    params.update(previous_closed_fingers=fingers.tolist(),
+                  previous_side_grip=d["old_side_grip_m"],
+                  previous_release_base=release.tolist())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("slot", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--pull", action="store_true", help="Resume a completed lower regrasp")
     mode.add_argument("--resume", action="store_true", help="Retry patch selection from failed V2 transfer")
+    mode.add_argument("--reposition", action="store_true", help="Advance open side from V3 selection failure")
     args = parser.parse_args()
+    args.resume = args.resume or args.reposition
     slot = args.slot.resolve(strict=True)
     rel = slot.relative_to(OUTPUT)
     report = json.loads(slot.with_name("report.json").read_text())
@@ -29,25 +46,19 @@ def main():
         or (args.pull and (not d.get("closure_grips_m") or d.get("experiment") != "lower side regrasp only"))):
         parser.error("Expected matching completed shoulder feed or lower regrasp endpoint")
     params = dict(report["params"], collar_robot=d["collar_robot"],
-                  paired_traversal=True, staggered_pull=args.pull, resume_lower=args.resume,
+                  paired_traversal=True, staggered_pull=args.pull, resume_lower=args.resume, reposition_lower=args.reposition,
                   insertion_speed_m_s=.03)
     if args.resume:
         if (d.get("reason") != "No visible reachable upper patch"
             or d.get("experiment") != "lower side regrasp only"
-            or d.get("resume_lower") or d.get("targets")):
-            parser.error("Expected original V2 patch selection failure")
-        side = 1-int(d["collar_robot"])
-        # These are public observation snapshots, not simulator state slots.
-        with np.load(slot.with_name("initial.npz"), allow_pickle=False) as initial:
-            fingers = initial["joint_position"][side,11:13].astype(float)
-        with np.load(slot.with_name("final.npz"), allow_pickle=False) as final:
-            p = final["base_pose_world"][side,:3].astype(float)
-        release = p - np.asarray(d["side_offset_m"],float) @ np.asarray(d["hand_frame_world"],float)
-        if not np.isfinite(np.r_[fingers,release,d["old_side_grip_m"]]).all():
-            parser.error("Invalid saved public release reference")
-        params.update(previous_closed_fingers=fingers.tolist(),
-                      previous_side_grip=d["old_side_grip_m"],
-                      previous_release_base=release.tolist())
+            or bool(d.get("resume_lower")) != args.reposition or d.get("targets")):
+            parser.error("Expected matching V2 or V3 patch selection failure")
+        if args.reposition:
+            for key in ("previous_closed_fingers","previous_side_grip","previous_release_base"):
+                if key not in params or not np.isfinite(np.asarray(params[key],float)).all():
+                    parser.error("Missing original release reference")
+        else:
+            restore_original_reference(slot, d, params)
     root = OUTPUT/"experiments"/f"lower_side_{time.time_ns()}"
     prepare_batch(root)
     folder = root/("pull" if args.pull else "regrasp")
