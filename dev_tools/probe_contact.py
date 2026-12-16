@@ -20,6 +20,7 @@ class ProbeContact:
         # Preserve the prior controller's rules during preparation/planning.
         active = self.phase.startswith(("raise_", "advance_", "paired_")) or (
             self.phase == "advance" and self.cal.get("continuous_entry"))
+        active = active or self.phase in getattr(self, "contact_phases", ())
         if not active or prospective:
             original = getattr(super(), "advisory_hand_hit", None)
             return bool(original and original(i, name, j, dt, prospective))
@@ -70,6 +71,8 @@ class ProbeContact:
                 return np.zeros_like(action)
         delta = np.zeros((2, 3))
         for i, p in enumerate(obs["base_pose_world"]):
-            delta[i] = rotation_wxyz(p[3:]) @ np.r_[action[i, :2]*.616, action[i, 3]*1.54] * .05
+            local = np.r_[action[i, :2]*.616, action[i, 3]*1.54]
+            local[0] += action[i, 4]*1.21
+            delta[i] = rotation_wxyz(p[3:]) @ local * .05
         self.contact_motion.append((grips.copy(), delta))
         return action

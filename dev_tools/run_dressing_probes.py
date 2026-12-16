@@ -64,9 +64,24 @@ def paired_input(slot):
     return hands, d["collar_robot"]
 
 
-def run(slot, hands, folder, front=None):
+def overarm_input(slot):
+    report = json.loads(slot.with_name("report.json").read_text())
+    d = report["diagnostics"]
+    hands = report["params"]["hand_reference"]
+    if (slot.name != "slot_unverified.npz" or report["status"] != "unverified"
+            or not report.get("unverified_checkpoint_saved")
+            or Path(report["controller"]).name != "right_entry.py"
+            or not d.get("paired_traversal") or d.get("partial_motion")
+            or d.get("collar_robot") not in (0, 1) or not valid_hands(hands)):
+        raise ValueError("Expected a completed paired traversal and matching report")
+    return hands, d["collar_robot"]
+
+
+def run(slot, hands, folder, front=None, overarm=False):
     rel = slot.resolve().relative_to(OUTPUT)
     name = "sequential_entry" if front is None else "right_entry"
+    if overarm:
+        name = "side_regrasp"
     data = json.loads((ROOT/"participant/stretch.json").read_text())
     params = {k: data[k] for k in ("head_base_from_optical", "horizontal_fov_deg", "wrist_roll_limits_deg")}
     params.update(robot_mask_model_path="/project/participant/stretch.json",
@@ -77,7 +92,7 @@ def run(slot, hands, folder, front=None):
                "--controller", f"/project/dev_tools/{name}.py", "--slot", str(Path("/output")/rel),
                "--output", str(Path("/output")/folder.relative_to(OUTPUT)),
                "--params", json.dumps(params, separators=(",", ":")),
-               "--steps", "4200" if front is None else "550", "--repeats", "1",
+               "--steps", "1200" if overarm else "4200" if front is None else "550", "--repeats", "1",
                "--settle-steps", "0", "--debug-views", "--log-every", "10",
                "--save-failure", "--hand-coverage"]
     print("Input", rel, "Output", folder, flush=True)
@@ -94,16 +109,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--traverse", type=Path)
+    mode.add_argument("--overarm", type=Path, help="Side regrasp from paired slot_unverified.npz")
     mode.add_argument("--list", action="store_true")
     mode.add_argument("--seeds", type=int, nargs="+")
     mode.add_argument("--others", action="store_true", help="All ready roll seeds except 172")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
-    if args.traverse:
-        slot = args.traverse.resolve(strict=True)
+    if args.traverse or args.overarm:
+        slot = (args.traverse or args.overarm).resolve(strict=True)
         slot.relative_to(OUTPUT)
-        hands, front = paired_input(slot)
-        jobs = [("paired", slot, hands, front)]
+        hands, front = overarm_input(slot) if args.overarm else paired_input(slot)
+        jobs = [("overarm" if args.overarm else "paired", slot, hands, front)]
     else:
         ready = rolls(OUTPUT)
         for seed, (slot, _) in sorted(ready.items()):
@@ -123,7 +139,7 @@ def main():
     prepare_batch(root)
     rows = []
     for label, slot, hands, front in jobs:
-        row = run(slot, hands, root/label, front)
+        row = run(slot, hands, root/label, front, overarm=bool(args.overarm))
         rows.append(dict(case=label, **row))
         (root/"results.json").write_text(json.dumps(rows, indent=2))
         print(rows[-1], flush=True)

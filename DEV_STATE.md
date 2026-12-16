@@ -6,9 +6,10 @@
 
 Optional passive hand coverage diagnostic: `COVERAGE=1 VIEWS=1 bash dev_tools/cloud.sh resume "$slot"` or add `--hand-coverage` to `run_fabric_entry.py`. Inspect `hand_coverage.jsonl` for per-camera blue fabric sector counts and sampled free space at the hand and two proximal sections. No controller feedback or threading certification; Isaac validation pending.
 
-V11 seed 172 completed paired motion from V8 with 14.82 and 14.74 cm settled progress. Checkpoint saved under dressing_1797397400679971686/paired/trial_0000. Threading unverified. New probe contact handling tested offline only. The commands below replay from V8 or other seeds.
+V11 seed 172 completed paired motion from V8 with 14.82 and 14.74 cm settled progress. Checkpoint saved under dressing_1797397400679971686/paired/trial_0000. Threading unverified. New probe contact handling tested offline only. Next is the [side regrasp](PIPELINE.md#side-regrasp) from V11. Inspect the retention pause, crossing clearance and closure. Isaac pending.
 
 ```bash
+python3 dev_tools/run_dressing_probes.py --overarm output/experiments/dressing_1797397400679971686/paired/trial_0000/slot_unverified.npz
 python3 dev_tools/run_dressing_probes.py --traverse output/experiments/right_entry_1797395719568235126/trial_0000/slot_failure.npz
 python3 dev_tools/run_dressing_probes.py --list
 python3 dev_tools/run_dressing_probes.py --others
