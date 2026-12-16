@@ -21,6 +21,7 @@ run|resume)
     out=output/experiments/cloud_${label}_$tag
     echo "Trial folder: $out/trial_0000"
     extra=()
+    if [[ ${COVERAGE:-0} == 1 ]]; then extra+=(--hand-coverage); fi
     if [[ ${VIEWS:-0} == 1 ]]; then extra+=(--debug-views --debug-size 512); fi
     exec ./run.sh "${common[@]}" "${src[@]}" --output "/$out" --steps 24000 \
         --save-milestones --save-success --save-failure "${extra[@]}"
