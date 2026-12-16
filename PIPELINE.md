@@ -98,3 +98,7 @@ Use `--resume-partner --hand-coverage` with the pre-release partner forward fail
 ### Blocked inward motion
 
 If a commanded inward move fails its sweep after catch-up, brake both bases and skip further translation. The same --resume-partner option accepts a pre-release inward veto checkpoint with a matching final command veto in its report. It starts directly at partner_settle. Require both closed grips, positive left depth, clear measured and stationary sweeps and five consecutive settled ticks within 40 ticks. Release only the left grip even if span increased. Inspect the release event for fallback=inward_veto and signed span_reduction_m relative to the start of catch-up. Keep the three-second observation and collar sequence unchanged.
+
+### Right entry after collar lift
+
+Use `--right-entry --hand-coverage` with the wrist probe's slot_unverified.npz and adjacent report. Both grips stay closed. Raise the front grip up to 22 cm in increments of at most 5 cm at 8 cm/s. Aim for 1 cm above the higher estimated hand top using the coarse 3.5 cm vertical radius. This targets the fingertip midpoint. Fabric clearance can differ. Hold the front robot stationary, then move the right grip toward the seated person in 2 cm increments at up to 3 cm/s. Stop at 14 cm past the hand plane or 6 cm of additional advance, whichever comes first. Check the incremental views, coverage and final hold for left retention and right entry. A veto stops motion. Completion reports unverified. This probe is separate from the continuous policy.

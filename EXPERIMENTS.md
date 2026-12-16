@@ -50,3 +50,5 @@ The [forearm comparison](PIPELINE.md#forearm-retention-comparison) uses the same
 [Partner recovery](PIPELINE.md#partner-forward-veto-recovery) resumes the wrist probe directly from a partner forward veto or a blocked inward command. It does not rerun left insertion or apply to post-release checkpoints.
 
 Seed 172 V5 (`0b9e6fc`) resumed the forward veto at step 38 of V4. Catch-up completed at replay step 125. The inward command was vetoed at step 203 with both grips closed. Span grew from 52.3 to 53.0 cm. V6 produced a left-only open command on the sixth call with the final V5 observation held constant. Physical release and retention remain unverified.
+
+[Right entry after collar lift](PIPELINE.md#right-entry-after-collar-lift) uses [right_entry.py](dev_tools/right_entry.py) with the completed wrist experiment. V6 seed 172 (79dfb86) showed opposing fabric at the left hand center across all 72 open-gripper observations and a 17.65 cm collar lift. Coverage weakened at the end. Threading remains unverified. Run offline tests with `cd dev_tools && python3 -m unittest test_right_entry test_wrist_retention`.

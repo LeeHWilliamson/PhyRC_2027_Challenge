@@ -24,6 +24,8 @@ def main():
                       help="Resume a wrist travel stall from slot_failure.npz and adjacent report")
     mode.add_argument("--resume-partner", action="store_true",
                       help="Resume forward recovery or settle after a blocked inward command")
+    mode.add_argument("--right-entry", action="store_true",
+                      help="Lift just above hand height and advance right from a completed wrist probe")
     mode.add_argument("--left-first", action="store_true", help="Run staggered insertion instead of depth alignment")
     args = parser.parse_args()
     args.partner_relief = args.partner_relief or args.resume_partner
@@ -34,10 +36,23 @@ def main():
     if args.forearm and not args.wrist_test:
         parser.error("--forearm requires --wrist-test or --resume-wrist")
     probe = "wrist_retention" if args.wrist_test else "left_first" if args.left_first else "fabric_entry"
+    if args.right_entry:
+        probe = "right_entry"
     slot = args.slot.resolve(strict=True)
     rel = slot.relative_to((ROOT / "output").resolve())
     inward_veto = False
-    if args.resume_wrist:
+    if args.right_entry:
+        prior = json.loads(slot.with_name("report.json").read_text())
+        d = prior["diagnostics"]
+        wrist = d.get("wrist_test", {})
+        if (slot.name != "slot_unverified.npz" or not prior.get("unverified_checkpoint_saved")
+                or Path(prior["controller"]).name != "wrist_retention.py"
+                or prior["status"] != "unverified" or wrist.get("phase") != "done"
+                or d.get("helper") not in (0, 1) or d["helper"] != wrist.get("left_robot")
+                or d.get("holder") != 1-d["helper"] or not d.get("helper_close_intent")):
+            parser.error("Expected a completed wrist collar lift with both grasps")
+        hands = prior["params"]["hand_reference"]
+    elif args.resume_wrist:
         prior = json.loads(slot.with_name("report.json").read_text())
         wrist = prior["diagnostics"].get("wrist_test", {})
         if (slot.name != "slot_failure.npz" or not prior.get("failure_checkpoint_saved")
@@ -69,6 +84,8 @@ def main():
     params = {k: data[k] for k in ("head_base_from_optical", "horizontal_fov_deg", "wrist_roll_limits_deg")}
     params.update(robot_mask_model_path="/project/participant/stretch.json",
                   hand_reference=hands, insertion_speed_m_s=.25)
+    if args.right_entry:
+        params.update(collar_robot=d["helper"], insertion_speed_m_s=.03)
     if args.resume_wrist:
         params["resume_wrist_advance"] = True
     if inward_veto:
@@ -97,6 +114,11 @@ def main():
     trial = ROOT / folder / "trial_0000"
     report = json.loads((trial / "report.json").read_text())
     print("Status", report["status"], "Report", trial / "report.json")
+    if args.right_entry:
+        d = report.get("diagnostics", {})
+        for key in ("phase", "reason", "start_z_m", "front_z_m", "clearance_m",
+                    "start_depth_m", "right_depth_m", "right_travel_m"):
+            print(key, d.get(key))
     if args.wrist_test:
         d = report.get("diagnostics", {})
         test = d.get("wrist_test", {})
