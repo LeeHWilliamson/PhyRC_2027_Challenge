@@ -31,6 +31,7 @@ def main():
     mode.add_argument("--resume", action="store_true", help="Retry patch selection from failed V2 transfer")
     mode.add_argument("--reposition", action="store_true", help="Advance open side from V3 selection failure")
     mode.add_argument("--early", action="store_true", help="Regrasp directly from completed V12 side closure, before shoulder feed")
+    mode.add_argument("--rear", action="store_true", help="Release collar and route behind human from staggered pull")
     args = parser.parse_args()
     args.resume = args.resume or args.reposition
     slot = args.slot.resolve(strict=True)
@@ -38,13 +39,14 @@ def main():
     report = json.loads(slot.with_name("report.json").read_text())
     d = report["diagnostics"]
     hands = report["params"]["hand_reference"]
-    expected = ("lower_side_pull.py" if args.pull or args.resume else
+    expected = ("lower_side_pull.py" if args.pull or args.resume or args.rear else
                 "side_regrasp.py" if args.early else "shoulder_feed.py")
     if (slot.name != ("slot_failure.npz" if args.resume else "slot_unverified.npz")
         or report["status"] != ("failure" if args.resume else "unverified")
         or not report.get("failure_checkpoint_saved" if args.resume else "unverified_checkpoint_saved")
         or Path(report["controller"]).name != expected or d.get("partial_motion")
         or not valid_hands(hands) or d.get("collar_robot") not in (0,1)
+        or (args.rear and d.get("experiment") != "staggered side-first pull")
         or (args.early and not d.get("closure_grips_m"))
         or (args.pull and (not d.get("closure_grips_m") or d.get("experiment") != "lower side regrasp only"))):
         parser.error("Expected matching completed side closure, shoulder feed or lower regrasp endpoint")
@@ -64,14 +66,14 @@ def main():
             restore_original_reference(slot, d, params)
     root = OUTPUT/"experiments"/f"lower_side_{time.time_ns()}"
     prepare_batch(root)
-    folder = root/("pull" if args.pull else "regrasp")
+    folder = root/("rear" if args.rear else "pull" if args.pull else "regrasp")
     print("Output:",folder,flush=True)
     subprocess.run(["./run.sh","python","/project/dev_tools/stage_runner.py",
-        "--controller","/project/dev_tools/lower_side_pull.py",
+        "--controller","/project/dev_tools/rear_handoff.py" if args.rear else "/project/dev_tools/lower_side_pull.py",
         "--slot",str(Path("/output")/rel),
         "--output",str(Path("/output")/folder.relative_to(OUTPUT)),
         "--params",json.dumps(params,separators=(",",":")),
-        "--steps","550" if args.pull else "1200","--repeats","1",
+        "--steps","1500" if args.rear else "550" if args.pull else "1200","--repeats","1",
         "--settle-steps","0","--debug-views","--log-every","10",
         "--save-failure","--hand-coverage"],cwd=ROOT,check=True)
 
