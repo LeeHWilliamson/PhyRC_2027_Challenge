@@ -30,6 +30,7 @@ def main():
     mode.add_argument("--pull", action="store_true", help="Resume a completed lower regrasp")
     mode.add_argument("--resume", action="store_true", help="Retry patch selection from failed V2 transfer")
     mode.add_argument("--reposition", action="store_true", help="Advance open side from V3 selection failure")
+    mode.add_argument("--early", action="store_true", help="Regrasp directly from completed V12 side closure, before shoulder feed")
     args = parser.parse_args()
     args.resume = args.resume or args.reposition
     slot = args.slot.resolve(strict=True)
@@ -37,17 +38,19 @@ def main():
     report = json.loads(slot.with_name("report.json").read_text())
     d = report["diagnostics"]
     hands = report["params"]["hand_reference"]
-    expected = "lower_side_pull.py" if args.pull or args.resume else "shoulder_feed.py"
+    expected = ("lower_side_pull.py" if args.pull or args.resume else
+                "side_regrasp.py" if args.early else "shoulder_feed.py")
     if (slot.name != ("slot_failure.npz" if args.resume else "slot_unverified.npz")
         or report["status"] != ("failure" if args.resume else "unverified")
         or not report.get("failure_checkpoint_saved" if args.resume else "unverified_checkpoint_saved")
         or Path(report["controller"]).name != expected or d.get("partial_motion")
         or not valid_hands(hands) or d.get("collar_robot") not in (0,1)
+        or (args.early and not d.get("closure_grips_m"))
         or (args.pull and (not d.get("closure_grips_m") or d.get("experiment") != "lower side regrasp only"))):
-        parser.error("Expected matching completed shoulder feed or lower regrasp endpoint")
+        parser.error("Expected matching completed side closure, shoulder feed or lower regrasp endpoint")
     params = dict(report["params"], collar_robot=d["collar_robot"],
                   paired_traversal=True, staggered_pull=args.pull, resume_lower=args.resume, reposition_lower=args.reposition,
-                  insertion_speed_m_s=.03)
+                  insertion_speed_m_s=.03, early_lower=args.early or bool(report["params"].get("early_lower")))
     if args.resume:
         if (d.get("reason") != "No visible reachable upper patch"
             or d.get("experiment") != "lower side regrasp only"
