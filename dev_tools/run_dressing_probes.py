@@ -77,11 +77,26 @@ def overarm_input(slot):
     return hands, d["collar_robot"]
 
 
-def run(slot, hands, folder, front=None, overarm=False):
+def feed_input(slot):
+    report = json.loads(slot.with_name("report.json").read_text())
+    d = report["diagnostics"]
+    hands = report["params"]["hand_reference"]
+    if (slot.name != "slot_unverified.npz" or report["status"] != "unverified"
+            or not report.get("unverified_checkpoint_saved")
+            or Path(report["controller"]).name != "side_regrasp.py"
+            or not d.get("closure_grips_m") or d.get("collar_robot") not in (0, 1)
+            or not valid_hands(hands)):
+        raise ValueError("Expected a completed side regrasp and adjacent report")
+    return hands, d["collar_robot"]
+
+
+def run(slot, hands, folder, front=None, overarm=False, feed=False):
     rel = slot.resolve().relative_to(OUTPUT)
     name = "sequential_entry" if front is None else "right_entry"
     if overarm:
         name = "side_regrasp"
+    if feed:
+        name = "shoulder_feed"
     data = json.loads((ROOT/"participant/stretch.json").read_text())
     params = {k: data[k] for k in ("head_base_from_optical", "horizontal_fov_deg", "wrist_roll_limits_deg")}
     params.update(robot_mask_model_path="/project/participant/stretch.json",
@@ -110,12 +125,18 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--traverse", type=Path)
     mode.add_argument("--overarm", type=Path, help="Side regrasp from paired slot_unverified.npz")
+    mode.add_argument("--feed", type=Path, help="Coordinated approach from a completed side regrasp")
     mode.add_argument("--list", action="store_true")
     mode.add_argument("--seeds", type=int, nargs="+")
     mode.add_argument("--others", action="store_true", help="All ready roll seeds except 172")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
-    if args.traverse or args.overarm:
+    if args.feed:
+        slot = args.feed.resolve(strict=True)
+        slot.relative_to(OUTPUT)
+        hands, front = feed_input(slot)
+        jobs = [("feed", slot, hands, front)]
+    elif args.traverse or args.overarm:
         slot = (args.traverse or args.overarm).resolve(strict=True)
         slot.relative_to(OUTPUT)
         hands, front = overarm_input(slot) if args.overarm else paired_input(slot)
@@ -139,7 +160,7 @@ def main():
     prepare_batch(root)
     rows = []
     for label, slot, hands, front in jobs:
-        row = run(slot, hands, root/label, front, overarm=bool(args.overarm))
+        row = run(slot, hands, root/label, front, overarm=bool(args.overarm), feed=bool(args.feed))
         rows.append(dict(case=label, **row))
         (root/"results.json").write_text(json.dumps(rows, indent=2))
         print(rows[-1], flush=True)
