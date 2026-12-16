@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Run one insertion probe from a roll milestone under output/."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("slot", type=Path)
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    slot = args.slot.resolve(strict=True)
+    rel = slot.relative_to((ROOT / "output").resolve())
+    state = json.loads(slot.with_name("state.json").read_text())
+    if slot.name != "slot_roll.npz" or state["stage"] != "roll":
+        parser.error("Expected a roll milestone and adjacent state.json")
+    hands = state["hand_reference"]
+    if hands["status"] != "provisional" or len(hands["hands"]) != 2:
+        parser.error("Missing same-episode hand pair")
+    data = json.loads((ROOT / "participant/stretch.json").read_text())
+    params = {k: data[k] for k in ("head_base_from_optical", "horizontal_fov_deg", "wrist_roll_limits_deg")}
+    params.update(robot_mask_model_path="/project/participant/stretch.json",
+                  hand_reference=hands, insertion_speed_m_s=.25)
+    folder = Path("output/experiments") / f"fabric_entry_{time.time_ns()}"
+    print("Input", rel, "Output", folder, flush=True)
+    if args.dry_run:
+        return
+    subprocess.run(["./run.sh", "python", "/project/dev_tools/stage_runner.py",
+                    "--controller", "/project/dev_tools/fabric_entry.py",
+                    "--slot", str(Path("/output") / rel), "--output", "/" + str(folder),
+                    "--params", json.dumps(params, separators=(",", ":")),
+                    "--steps", "1600", "--repeats", "1", "--settle-steps", "0",
+                    "--debug-views", "--log-every", "10", "--save-failure"],
+                   cwd=ROOT, check=True)
+    trial = ROOT / folder / "trial_0000"
+    report = json.loads((trial / "report.json").read_text())
+    print("Status", report["status"], "Report", trial / "report.json")
+    for row in report.get("diagnostics", {}).get("fabric_depth_checks", []):
+        print(row["step"], row["reason"], "lower/upper gap differences (m)",
+              row.get("band_delta_m"), "robot", row.get("robot"),
+              "base travel (m)", row.get("measured_base_forward_m"))
+
+
+if __name__ == "__main__":
+    main()

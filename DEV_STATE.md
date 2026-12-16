@@ -4,7 +4,7 @@
 
 ## Current priorities · final sprint
 
-Review the three fresh random-seed integrated runs launched locally with cloud.sh run. Results have not yet been shared or evaluated. Prioritize the first consequential failure in each run, not another broad redesign. Lee is separately debugging navigation on the VM; check his current results before duplicating work.
+First priority is bilateral insertion. Lee observed right-hand misses on 9750 and 172. Test the [optional fabric depth experiment](PIPELINE.md#optional-fabric-depth-experiment) on 9750 from roll first. Offline checks passed. Isaac validation pending. Compare before/after gaps and actual hand entry before trying 172. Prioritize the first consequential failure in each run, not another broad redesign. Lee is separately debugging navigation on the VM; check his current results before duplicating work.
 
 ```bash
 git status --short
