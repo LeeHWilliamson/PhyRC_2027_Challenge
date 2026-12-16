@@ -134,9 +134,14 @@ class WristRetention:
             if self.ticks >= 40:
                 return self.stop("Left base did not settle")
             if self.ticks >= 10 and speed < .015:
-                if c.depth(obs) < c.past_center - .015:
-                    return self.stop("Left grip fell short after settling")
-                self.change("release", depth_m=c.depth(obs), hands=c.entry_sample(obs))
+                # The wrist proxy was reached. Record recoil during settling
+                # instead of requiring a second millimetric position target.
+                depth = c.depth(obs)
+                if not np.isfinite(depth) or depth <= 0:
+                    return self.stop("Left grip no longer past the hand plane")
+                self.change("release", depth_m=depth,
+                            recoil_m=self.events[-1]["depth_m"] - depth,
+                            hands=c.entry_sample(obs))
             return zero
         if self.stage == "release":
             if not closed[c.left]:

@@ -74,6 +74,30 @@ class TestWrist(unittest.TestCase):
         self.assertFalse(probe(obs).any())
         json.dumps(probe.events, allow_nan=False)
 
+    def test_settling_recoil(self):
+        path = PART / "stretch.json"
+        params = json.loads(path.read_text())
+        params.update(robot_mask_model_path=str(path), hand_reference={})
+        probe = make_controller(params)
+        c = probe.advance
+        c.left, c.right = 0, 1
+        c.stationary_start = np.zeros(2)
+        c.entry_sample = lambda obs: []
+        c.depth = lambda obs: .123603
+        obs = dict(gripper_close_command=np.ones((2, 1), bool),
+                   base_pose_world=np.zeros((2, 7)), base_twist_world=np.zeros((2, 6)))
+        probe.change("before_release", depth_m=.130537)
+        for _ in range(10):
+            self.assertFalse(probe(obs).any())
+        self.assertEqual(probe.stage, "release")
+        self.assertAlmostEqual(probe.events[-1]["recoil_m"], .006934)
+        a = probe(obs)
+        self.assertEqual(a[0, 8], -1)
+        self.assertFalse(a[1].any())
+        obs["gripper_close_command"][0] = False
+        probe(obs)
+        self.assertEqual(probe.stage, "after_release")
+
     def test_grip_lag(self):
         path = PART / "stretch.json"
         params = json.loads(path.read_text())
