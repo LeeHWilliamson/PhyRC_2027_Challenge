@@ -41,7 +41,7 @@ class HandCoverage:
         for h in sorted(reference["hands"], key=lambda x:x["side"]):
             fit = fits.get(h["side"])
             if fit is None:
-                f = np.r_[reference["forward_xy"],0.]
+                f = np.r_[reference["forward_xy"],0.]  # human forward points distally
                 f /= np.linalg.norm(f)
                 lateral = np.cross([0.,0.,1.],f)
                 fit = dict(center_world_m=h["center_world_m"],
