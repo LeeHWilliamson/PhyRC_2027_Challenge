@@ -6,21 +6,33 @@ from contact_tolerant_insertion import ContactTolerantInsertion
 from insertion_alignment import measure_alignment
 
 
-def rim_gaps(points, hands):
+def rim_gaps(points, hands, evidence=None):
     """Rows are ordered hands, columns are lower and upper visible trim.
     These bands approximate the edges and cannot certify an open aperture.
     """
     gaps = []
-    for x, y, z in hands:
+    for side, (x, y, z) in enumerate(hands):
+        row = dict(side=side)
+        if evidence is not None:
+            evidence.append(row)
         patch = points[(abs(points[:, 0] - x) <= .045) &
                        (abs(points[:, 2] - z) <= .12)]
+        row["samples"] = len(patch)
         if len(patch) < 12 or not np.isfinite(patch).all():
+            row["reason"] = "sparse_or_invalid"
             return None
-        low, high = np.percentile(patch[:, 2], [25, 75])
-        if not low < z < high:
+        # Match local_metrics' vertical envelope even with unequal edge visibility.
+        # Keep the outer quartiles, clipped strictly to their own side of the hand.
+        dz = patch[:, 2] - z
+        low, q1, q3, high = np.percentile(dz, [10, 25, 75, 90])
+        row["height_quantiles_from_hand_m"] = [float(v) for v in (low, q1, q3, high)]
+        if not low < 0 < high:
+            row["reason"] = "no_straddle"
             return None
-        bands = [patch[patch[:, 2] <= low], patch[patch[:, 2] >= high]]
+        bands = [patch[(dz <= q1) & (dz < 0)], patch[(dz >= q3) & (dz > 0)]]
+        row["band_counts"] = list(map(len, bands))
         if min(map(len, bands)) < 3:
+            row["reason"] = "sparse_edge"
             return None
         gaps.append([float(y - np.median(b[:, 1])) for b in bands])
     return gaps
@@ -62,7 +74,9 @@ class FabricEntry(ContactTolerantInsertion):
             _, points, hands, grasps = measure_alignment(obs, self.cal, self.rim_model, self.hands)
             self.latest = local_metrics(points, hands)
             self.latest.update(grasp_local_m=grasps.tolist(), step=self.total)
-            self.depth_rows.append(rim_gaps(points, hands))
+            evidence = []
+            self.depth_rows.append(rim_gaps(points, hands, evidence))
+            self.latest["depth_bands"] = evidence
         except (ValueError, StopIteration) as exc:
             self.latest = None
             self.result["last_rim_error"] = str(exc)

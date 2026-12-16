@@ -26,6 +26,19 @@ class DepthTest(unittest.TestCase):
             self.assertEqual(plan["side"], side)
             self.assertAlmostEqual(plan["distance_m"], .02)
 
+    def test_sparse_lower_trim(self):
+        points = self.patch_points([.165, .108])
+        # Only 1/6 of the samples below each hand. A quartile gate rejects both.
+        upper = points[points[:, 2] > 0].copy()
+        upper[:, 1] += .005
+        points = np.vstack([points, *[upper] * 4])
+        evidence = []
+        gaps = rim_gaps(points, self.hands, evidence)
+        self.assertEqual(evidence[0]["band_counts"][0], 7)
+        np.testing.assert_allclose(np.array(gaps)[:, 0], [.165, .108])
+        self.assertEqual(depth_plan([gaps] * 3)["side"], 0)
+        self.assertIsNone(rim_gaps(upper, self.hands))
+
     def test_skip(self):
         self.assertIsNone(rim_gaps(self.patch_points([.18]), self.hands))
         for row in (None, [[.21, .17], [.17, .21]], [[.18, .18], [.18, .18]],
