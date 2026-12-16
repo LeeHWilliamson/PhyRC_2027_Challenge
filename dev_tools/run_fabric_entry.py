@@ -13,7 +13,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("slot", type=Path)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--left-first", action="store_true", help="Run staggered insertion instead of depth alignment")
     args = parser.parse_args()
+    probe = "left_first" if args.left_first else "fabric_entry"
     slot = args.slot.resolve(strict=True)
     rel = slot.relative_to((ROOT / "output").resolve())
     state = json.loads(slot.with_name("state.json").read_text())
@@ -26,12 +28,12 @@ def main():
     params = {k: data[k] for k in ("head_base_from_optical", "horizontal_fov_deg", "wrist_roll_limits_deg")}
     params.update(robot_mask_model_path="/project/participant/stretch.json",
                   hand_reference=hands, insertion_speed_m_s=.25)
-    folder = Path("output/experiments") / f"fabric_entry_{time.time_ns()}"
+    folder = Path("output/experiments") / f"{probe}_{time.time_ns()}"
     print("Input", rel, "Output", folder, flush=True)
     if args.dry_run:
         return
     subprocess.run(["./run.sh", "python", "/project/dev_tools/stage_runner.py",
-                    "--controller", "/project/dev_tools/fabric_entry.py",
+                    "--controller", f"/project/dev_tools/{probe}.py",
                     "--slot", str(Path("/output") / rel), "--output", "/" + str(folder),
                     "--params", json.dumps(params, separators=(",", ":")),
                     "--steps", "1600", "--repeats", "1", "--settle-steps", "0",
@@ -40,6 +42,11 @@ def main():
     trial = ROOT / folder / "trial_0000"
     report = json.loads((trial / "report.json").read_text())
     print("Status", report["status"], "Report", trial / "report.json")
+    if args.left_first:
+        seq = report.get("diagnostics", {}).get("sequential", {})
+        for event in seq.get("events", []):
+            print(event["step"], event["segment"], "travel (m)", event["travel_m"])
+        print("Right height adjustment (m)", seq.get("right_height_delta_m"))
     for row in report.get("diagnostics", {}).get("fabric_depth_checks", []):
         print(row["step"], row["reason"], "lower/upper gap differences (m)",
               row.get("band_delta_m"), "robot", row.get("robot"),

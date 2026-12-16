@@ -38,3 +38,5 @@ Use [PIPELINE.md](PIPELINE.md) for stage order and [DEV_STATE.md](DEV_STATE.md) 
 ### One-shot fabric alignment test
 
 [FabricEntry](dev_tools/fabric_entry.py) extends ContactTolerantInsertion for a [roll checkpoint replay](dev_tools/run_fabric_entry.py) only. See [protocol](PIPELINE.md#optional-fabric-depth-experiment). Offline checks run with `python3 dev_tools/test_fabric_entry.py`.
+
+[Left-first probe](dev_tools/left_first.py) is an optional [roll replay](PIPELINE.md#left-first-insertion-probe) only. Run `python3 dev_tools/test_left_first.py` for offline kinematic checks.
