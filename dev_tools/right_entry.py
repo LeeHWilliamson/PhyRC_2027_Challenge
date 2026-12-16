@@ -12,6 +12,7 @@ class RightEntry(BilateralInsertion):
         if self.front not in (0, 1):
             raise ValueError("Invalid collar robot")
         self.right = 1 - self.front
+        self.traverse = bool(params.get("paired_traversal"))
         super().__init__(params)
 
     def reset(self):
@@ -41,7 +42,43 @@ class RightEntry(BilateralInsertion):
                            estimated_hand_top_m=top, target_z_m=self.target_z,
                            start_z_m=z, start_depth_m=depth, target_depth_m=self.target_depth,
                            limitation="Grip targets only. Inspect fabric and both hands.")
-        self.next_increment(z, True)
+        if self.traverse:
+            self.target_z = z  # Hold the restored lift setpoint, do not re-lift.
+            self.target_depth = depth + .06
+            self.result.update(target_z_m=z, target_depth_m=self.target_depth,
+                               paired_traversal=True)
+            self.paired_goal = .02
+            self.change("paired_020mm")
+        else:
+            self.next_increment(z, True)
+
+    def paired_step(self, obs, grips, p, still):
+        # Both projections use the same world direction, even when robot
+        # headings differ. Pause the leader while the trailing grip catches up.
+        zero = np.zeros((2, 9), np.float32)
+        forward = (grips-self.m0) @ self.R[1]
+        base = (p[:, :2]-self.pose0[:, :2]) @ self.R[1, :2]
+        self.result.update(grip_progress_m=forward.tolist(), base_progress_m=base.tolist())
+        remaining = self.paired_goal-forward
+        a = zero.copy()
+        for i in (0, 1):
+            if remaining[i] > .003:
+                speed = min(.03, 4.*remaining[i], max(0., .03-4.*(forward[i]-min(forward))))
+                local = rotation_wxyz(p[i, 3:]).T @ self.R[1]
+                a[i, :2] = local[:2]*speed/.616
+        if not self.sweep(obs, a):
+            self.fail("Paired advance command veto")
+            return zero
+        if self.stable.update(max(remaining) <= .003 and still):
+            self.milestones.append(dict(step=self.total, phase=self.phase,
+                                        grip_progress_m=forward.tolist(), z_m=grips[:, 2].tolist()))
+            if self.paired_goal >= .06:
+                self.change("observe")
+            else:
+                self.paired_goal += .02
+                self.change("paired_%03dmm" % round(1000*self.paired_goal))
+            return zero
+        return a
 
     def next_increment(self, start, lifting):
         self.pause_ticks = 0
@@ -74,11 +111,12 @@ class RightEntry(BilateralInsertion):
         q = float(obs["joint_position"][f, 3])
         ctl = float(obs["controller_target"][f, 0])
         travel = float(np.linalg.norm(p[r, :2] - self.pose0[r, :2]))
-        self.result.update(front_z_m=z, right_depth_m=depth, right_travel_m=travel,
+        front_travel = float(np.linalg.norm(p[f, :2]-self.pose0[f, :2]))
+        self.result.update(front_travel_m=front_travel, front_z_m=z, right_depth_m=depth, right_travel_m=travel,
                            clearance_m=z-self.result["estimated_hand_top_m"])
         if (not np.isfinite([z, depth, q, ctl, travel]).all() or not np.isfinite(v).all()
-                or travel > .07 or np.linalg.norm(p[f, :2]-self.pose0[f, :2]) > .02):
-            self.fail("Invalid measurement or base travel limit")
+                or not np.isfinite(grips).all() or not np.isfinite(p).all()):
+            self.fail("Invalid post-collar measurement")
             return zero
         coast = zero.copy()
         for i in (0, 1):
@@ -101,6 +139,15 @@ class RightEntry(BilateralInsertion):
             if self.stable.update(still):
                 self.change("unverified")
             return zero
+        # Base displacement is a travel budget, not evidence of lost fabric.
+        # Drift of the holding base is recorded above. Never chase grip lag
+        # indefinitely if a moving base has already exhausted its excursion.
+        if not lifting and max(travel, front_travel if self.traverse else 0.) >= .07:
+            self.result["partial_motion"] = "Base travel budget reached"
+            self.change("observe")
+            return zero
+        if self.traverse:
+            return self.paired_step(obs, grips, p, still)
         gap = self.goal - (z if lifting else depth)
         a = zero.copy()
         if lifting:

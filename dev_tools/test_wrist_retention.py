@@ -16,10 +16,11 @@ from bilateral_insertion import BilateralInsertion
 
 class TestWrist(unittest.TestCase):
     def exercise(self, left, blocked=False, missing=False, stuck=False, deep=False, resumed=False,
-                 relief=False, veto_partner=False, detour=False, inward=None):
+                 relief=False, veto_partner=False, detour=False, inward=None, continuous=False):
         path = PART / "stretch.json"
         params = json.loads(path.read_text())
         params.update(robot_mask_model_path=str(path), hand_reference={})
+        params["continuous_entry"] = continuous
         params["forearm_test"] = deep
         params["partner_relief"] = relief
         probe = make_controller(params)
@@ -27,6 +28,8 @@ class TestWrist(unittest.TestCase):
         c = probe.advance
         c.R = np.eye(3)
         c.origin = np.array([0., -.116 if resumed else (.06 if inward else .16), 0.])
+        if continuous:
+            c.origin[1] = .37
         c.hl = np.zeros((2, 3))
         c.yaw0 = np.zeros(2)
         c.side_order = [1-left, left]
@@ -191,6 +194,9 @@ class TestWrist(unittest.TestCase):
 
     def test_forearm_block(self):
         self.exercise(0, deep=True, blocked=True)
+
+    def test_long_approach_from_roll(self):
+        self.exercise(0, relief=True, continuous=True)
 
     def test_partner_relief(self):
         for left in (0, 1):

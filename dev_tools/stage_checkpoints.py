@@ -4,7 +4,6 @@ import json
 import time
 from pathlib import Path
 
-import numpy as np
 
 SHARED = ("nav", "pregrasp", "first_grasp", "second_grasp",
               "lift", "turn", "approach", "alignment", "roll")
@@ -56,6 +55,7 @@ def read_handoff(slot):
 
 
 def restore(seq, state):
+    import numpy as np
     names = [row[0] for row in seq.stages]
     index = names.index(state["stage"]) + 1
     # Previous default runs ended with widen. Only migrate that exact suffix

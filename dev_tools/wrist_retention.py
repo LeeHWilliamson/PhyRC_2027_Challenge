@@ -20,6 +20,11 @@ class WristAdvance(ContactTolerantInsertion):
         self.right, self.left = map(int, self.side_order)
         self.stationary_start = np.asarray(obs["base_pose_world"])[self.right, :2].copy()
         gap = self.past_center - self.depth(obs)
+        # A fixed 40 cm cap could stop before the wrist when the starting
+        # gap alone was nearly 40 cm. Use the measured approach plus the
+        # requested depth and the existing compliance allowance.
+        if self.cal.get("continuous_entry"):
+            self.travel_limit = max(self.travel_limit, gap + .04)
         # Leave room for the bilateral parent's 12 mm completion tolerance on
         # a short checkpoint restart. The actual stop below uses gripper depth.
         self.distance = float(np.clip(gap, .025, self.travel_limit))
@@ -206,10 +211,18 @@ class WristRetention:
                 self.relief_goal = xy.copy()
                 self.nominal_x = float(xy[r, 0])
                 # Leave at most a small longitudinal stagger. Never back the partner up.
-                self.relief_goal[r, 1] += np.clip(data["lead_m"] - .015, 0., .35)
+                catch_up = max(0., data["lead_m"] - .015)
+                self.catch_up = catch_up
+                self.relief_goal[r, 1] += (catch_up if self.params.get("continuous_entry")
+                                           else min(catch_up, .35))
             else:
                 self.relief_goal[r, 0] = self.nominal_x + .02
-        if self.ticks > (300 if self.slow else 150):
+        budget = 300 if self.slow else 150
+        if self.stage == "partner_forward" and self.params.get("continuous_entry"):
+            # Allow travel beyond the old 35 cm cap at the current speed.
+            extra = max(0., self.catch_up - .35)
+            budget += int(np.ceil(extra / (.04 if self.slow else .10) * 20))
+        if self.ticks > budget:
             return self.stop("Partner motion failed to settle")
         speed = np.max(np.linalg.norm(v[:, :2], axis=1))
         coast = np.zeros((2, 9), np.float32)
@@ -256,7 +269,7 @@ class WristRetention:
             if self.stage == "partner_forward":
                 self.change("partner_inward", hands=c.entry_sample(obs), **data)
             else:
-                if data["span_m"] >= self.start_span:
+                if data["span_m"] >= self.start_span and not self.params.get("continuous_entry"):
                     return self.stop("Grip separation did not decrease")
                 self.change("release", depth_m=c.depth(obs), hands=c.entry_sample(obs),
                             span_reduction_m=self.start_span-data["span_m"], **data)
