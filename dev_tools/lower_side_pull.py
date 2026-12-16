@@ -247,7 +247,7 @@ class StaggeredPull(ShoulderFeed):
             return
         self.result.update(experiment="staggered side-first pull",
                            staggered_goals_m=self.goals.tolist(),
-                           lead_target_m=.05)
+                           lead_target_m=.05, collar_speed_cap_m_s=.01 if self.cal.get("early_lower") else .02)
         self.change("side_lead")
 
     def paired_step(self, obs, grips, p, still):
@@ -289,6 +289,8 @@ class StaggeredPull(ShoulderFeed):
         for i in movers:
             speed = max(0., min(.02, 4.*(goals[i]-progress[i]), 4.*remaining[i]))
             if self.phase == "staggered_continue" and i == self.front:
+                if self.cal.get("early_lower"):
+                    speed = min(speed, .01)
                 speed = min(speed, max(0., 4.*(progress[self.right]-progress[i]-.04)))
             a[i,:2] = (rotation_wxyz(p[i,3:]).T @ self.R[1])[:2]*speed/.616
         if not self.sweep(obs, a):
