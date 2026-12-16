@@ -46,6 +46,8 @@ class BilateralInsertion(InsertionWiden):
         self.roll_jobs=[]; self.roll_index=0; self.roll_best=None
         self.roll_target=None; self.lift_target=None
         self.forward_history=[]
+        self.advance_pause_ticks=0
+        self.advance_pause_active=False
         self.narrow_phase_events=[]; self.narrow_phase_rejections=0
         self.cloth_filter_events=[]; self.cloth_memory_removed=0
 
@@ -320,8 +322,9 @@ class BilateralInsertion(InsertionWiden):
             if max(abs(lateral))>.06 or np.ptp(forward)>.08:
                 if not getattr(self,"best_effort_dressing",False): self.fail("Excess insertion formation drift"); return a
                 self.result["advance_formation_drift_advisory"]=True
-            self.forward_history.append(forward.copy())
-            self.forward_history=self.forward_history[-40:]
+            if not self.advance_pause_active:
+                self.forward_history.append(forward.copy())
+                self.forward_history=self.forward_history[-40:]
             if min(forward)>=self.distance-.012:
                 self.change("hold"); return a
             if self.n>=200 or (len(self.forward_history)==40 and np.max(forward-self.forward_history[0])<.005):
@@ -329,6 +332,7 @@ class BilateralInsertion(InsertionWiden):
                 if not getattr(self,"best_effort_dressing",False): self.fail("Insertion travel incomplete"); return a
                 self.result["advance_incomplete"]=True
                 self.change("hold"); return a
+            previous_progress=self.progress
             self.progress=min(self.distance,self.progress+self.insert_speed*.05,float(min(forward))+.10)
             goal=self.advance_start+self.progress*direction
             # Feedforward until braking distance; lateral feedback maintains width.
@@ -364,8 +368,30 @@ class BilateralInsertion(InsertionWiden):
                         self.start_height(obs)
                     else: self.change("height_settle")
                     return np.zeros_like(a)
+                if (self.phase=="advance" and getattr(self,"best_effort_dressing",False)
+                        and self.advance_pause_ticks<20):
+                    # The measured-velocity sweep already passed this tick.
+                    # Never wait in a pose predicted unsafe even with zero action.
+                    if self.sweep(obs,np.zeros_like(a)):
+                        self.advance_pause_ticks+=1
+                        self.advance_pause_active=True
+                        self.progress=previous_progress
+                        self.n=max(0,self.n-1)
+                        self.forward_history=[]
+                        self.result.setdefault("advance_recovery",[]).append(dict(
+                            step=self.total,event="blocked_hold",used_ticks=self.advance_pause_ticks,
+                            blocker=collision))
+                        self.last_collision=collision
+                        return np.zeros_like(a)
+                    self.result.setdefault("advance_recovery",[]).append(dict(
+                        step=self.total,event="unsafe_stationary",blocker=collision,
+                        stationary_blocker=self.last_collision))
                 self.last_collision=collision
                 self.fail("Observed obstruction in articulated sweep"); return np.zeros_like(a)
+        if self.phase=="advance" and self.advance_pause_active:
+            self.advance_pause_active=False
+            self.result.setdefault("advance_recovery",[]).append(dict(
+                step=self.total,event="resumed",used_ticks=self.advance_pause_ticks))
         return a
 
     def diagnostics(self,obs):
