@@ -73,7 +73,7 @@ class ApertureProbe(BilateralInsertion):
         poses = np.asarray(obs["base_pose_world"],float)[:,:2].copy()
         rolls = np.asarray(obs["joint_position"],float)[:,10].copy()
         grips = self.measure(obs)[0]
-        return dict(label=self.label,stage=self.stage,step=self.total,
+        return dict(label=self.label,stage=self.stage,step=self.total-1,
                     outcome=self.outcome,metrics=m,sections=depth,
                     lateral_coverage_m=coverage,error=error,
                     bases_world_xy=poses.tolist(),roll_rad=rolls.tolist(),
@@ -95,8 +95,7 @@ class ApertureProbe(BilateralInsertion):
         if score is not None and (self.best is None or score>self.best["score_m"]):
             self.best = row
         # Stop this sweep on loss of lateral coverage or blocked movement.
-        stop = (row["outcome"]!="target reached" or
-                (row["lateral_coverage_m"] is not None and min(row["lateral_coverage_m"])<0))
+        stop = (row["outcome"]!="target reached" or score is None)
         self.pending = None
         self.index += 1
         if not stop and self.index<len(self.jobs):
