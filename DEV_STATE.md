@@ -2,17 +2,40 @@
 
 **Use [Operation Floof](PIPELINE.md) for dressing.** Work on `dual-tabletop-pickup`. The last pre-integration revision was `1d00933`. [Controller index](EXPERIMENTS.md) · [Archived development notes](DEV_HISTORY.md)
 
+## Current priorities · final sprint
+
+Review the three fresh random-seed integrated runs launched locally with cloud.sh run. Results have not yet been shared or evaluated. Prioritize the first consequential failure in each run, not another broad redesign. Lee is separately debugging navigation on the VM; check his current results before duplicating work.
+
+```bash
+git status --short
+git pull --ff-only origin dual-tabletop-pickup
+ls -td output/experiments/cloud_seed_* | head -3
+```
+
+Each directory contains trial_0000/report.json, trace and milestone checkpoints when saved. Inspect sequence events and actual images where available. Fresh runs have no intermediate resets; the separate dressing batch restores stages and ends at central lift.
+
 ## Latest dressing changes (15 December)
 
-The selected controller now treats experimental alignment/roll/height tolerances as advisory, retains live motion vetoes, and uses public RGB-D hem evidence before and during insertion. `contact_tolerant_insertion.py` takes three fresh vertical observations before advance, repeats height preparation (up to four wrist candidates when narrow) once on persistent observed non-straddling, and stops on persistent non-straddling after retry. `hand_entry.py` tracks the visible gold hem along frozen pre-insertion hand axes, reporting probable passage, probable nonpassage, or uncertain per hand. Persistent distal evidence with a fitted axis blocks the insertion handoff; missing evidence does not. The estimator is not proof of threading. Integrated and batch insertion caps are now 1600 actions. No simulator validation yet; run `python3 dev_tools/test_hand_entry.py` and compare successful and missed insertion checkpoints/runs before relying on the classification. GUI startup workaround remains local; no launcher fix included.
+Best-effort alignment/roll/height preparation retains live rigid-motion vetoes and essential state checks. Do not confuse geometric preparation targets with demonstrated task prerequisites. The final pre-entry check takes three fresh observations; persistent non-straddling triggers one corrective preparation pass, then stops if still observed. Missing or contradictory evidence is not failure. Insertion cap is 1600 actions.
+
+**Latest wrist-search revision: `431fc2a`.** Best-effort insertion tests at most two alternative wrist configurations (40 ticks each), restores the best observed posture within 40 ticks, and detects stagnation after 15 ticks without meaningful angular progress. The original orientation remains eligible. Six simulated seconds per search, with a separate bounded corrective retry possible. Not yet independently validated in Isaac; check actual restoration and opening quality.
+
+hand_entry.py measures longitudinal gold-rim passage along frozen public pre-insertion hand axes. Persistent clearly distal evidence can stop insertion; uncertain evidence permits handoff. This is not a threading certificate. Two watched runs of the preceding revision:
+
+| Run (under output/experiments) | Observation | Result |
+|---|---|---|
+| hand_entry_v1_gui (47, opening_roll_v3 checkpoint) | Lee reported visually favorable entry; local opening heights 5.10/7.01 cm; final proximal extent roughly 8–9 cm | 260 ticks, 13 s, both hands uncertain, unverified |
+| hand_entry_seed48_v1_gui (slot_stage48) | Lee confirmed missed entry; opening heights 2.57/2.95 cm, width 51.74 cm; final proximal extent 0.26/4.80 cm, hand 0 lost vertical support | 957 ticks, 47.85 s; both hands uncertain, unverified; **miss was NOT rejected** |
+
+The seed 48 search/restoration consumed 33.3 simulated seconds. Narrow opening despite excessive width is a plausible failure mechanism, not established causality. Consider bounded inward relaxation if needed; it is not implemented. Do not tune a hard passage classifier solely on these two examples. Shortened wrist search addresses time, not proven threading. Seed 48 checkpoint preparation provenance is uncertain. Synthetic test command: `python3 dev_tools/test_hand_entry.py`; test execution not independently confirmed.
 
 ## Where to resume
 
-The default [policy](participant/policy.py) now continues from roll into [the dressing sequence](participant/dressing_pipeline.py). It ends after partner overarm closure with `unverified`. The last verified evidence is offline testing of stage transitions and both role assignments. No uninterrupted simulator result or score is established.
+The default [policy](participant/policy.py) runs navigation, pregrasp, first/second grasp, bilateral lift, turn, approach, alignment, roll, insertion, inchworm, front repositioning, central regrasp, central lift and overarm closure. Final outcome remains unverified; no final pull/lowering controller or verified uninterrupted competition score is established. Preserve the full 50-point objective. Selective release can still follow an uncertain insertion or stalled/vetoed traversal; actual fabric retention is not established by closed grip intent alone.
 
-1. **First integration test** — Use `bash dev_tools/cloud.sh resume "$slot"` with a standard roll milestone from a successful trial such as 52. Keep its matching `state.json`. Inspect both hand entries, the selective release and measured lift. Check the partner’s approach over the forearm for a missed grasp.
-2. **Fresh trial** — Run `bash dev_tools/cloud.sh run 52` from reset. Compare the first divergence against the resumed path. Inspect time remaining, both release orders and the final images. See [the pipeline guide](PIPELINE.md#normal-run-and-resume) for milestone names.
-3. **Next development** — Validate retention and actual sleeve passage before designing the final pull, lowering and release.
+Fresh headless run: `bash dev_tools/cloud.sh run 52`. Three random trials: `for seed in $(shuf -i 100-9999 -n 3); do bash dev_tools/cloud.sh run "$seed"; done`. For development-only resume use `bash dev_tools/cloud.sh resume "$slot"` with a milestone NPZ and its adjacent state.json. Do not restore during submission evaluation.
+
+Local Isaac script startup has intermittently segfaulted; the GUI workaround imports Env_StandAlone and stage_runner with sanitized sys.argv before restoring stage arguments inside a python-gui -c invocation. No permanent launcher fix. Check terminal logs for missing reports. Validate packaging and legal clean-clone execution before submission.
 
 ## Cloud trials to review
 
