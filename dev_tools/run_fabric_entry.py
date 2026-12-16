@@ -23,7 +23,7 @@ def main():
     mode.add_argument("--resume-wrist", action="store_true",
                       help="Resume a wrist travel stall from slot_failure.npz and adjacent report")
     mode.add_argument("--resume-partner", action="store_true",
-                      help="Resume pre-release partner forward veto from slot_failure.npz")
+                      help="Resume forward recovery or settle after a blocked inward command")
     mode.add_argument("--left-first", action="store_true", help="Run staggered insertion instead of depth alignment")
     args = parser.parse_args()
     args.partner_relief = args.partner_relief or args.resume_partner
@@ -36,6 +36,7 @@ def main():
     probe = "wrist_retention" if args.wrist_test else "left_first" if args.left_first else "fabric_entry"
     slot = args.slot.resolve(strict=True)
     rel = slot.relative_to((ROOT / "output").resolve())
+    inward_veto = False
     if args.resume_wrist:
         prior = json.loads(slot.with_name("report.json").read_text())
         wrist = prior["diagnostics"].get("wrist_test", {})
@@ -44,9 +45,16 @@ def main():
             parser.error("Expected a wrist failure checkpoint")
         if args.resume_partner:
             stages = [e["stage"] for e in wrist.get("events", [])]
-            if (not wrist.get("partner_relief") or stages[-2:] != ["partner_forward", "failure"]
-                    or wrist.get("reason") not in ("Partner measured-motion veto", "Partner motion veto")):
-                parser.error("Expected a partner forward veto before release")
+            reason = wrist.get("reason")
+            forward = (stages[-2:] == ["partner_forward", "failure"]
+                       and reason in ("Partner measured-motion veto", "Partner motion veto"))
+            log = wrist.get("recovery_log", [])
+            inward_veto = (stages[-3:] == ["partner_forward", "partner_inward", "failure"]
+                           and reason == "Partner motion veto" and bool(log)
+                           and log[-1].get("cause") == "command"
+                           and log[-1].get("step") == wrist["events"][-1]["step"])
+            if not wrist.get("partner_relief") or not (forward or inward_veto):
+                parser.error("Expected a forward veto or blocked inward command before release")
         elif wrist.get("reason") != "Single-side travel stalled before wrist target":
             parser.error("Expected a pre-release wrist travel failure")
         hands = prior["params"]["hand_reference"]
@@ -63,14 +71,17 @@ def main():
                   hand_reference=hands, insertion_speed_m_s=.25)
     if args.resume_wrist:
         params["resume_wrist_advance"] = True
-    if args.resume_partner:
+    if inward_veto:
+        params.update(resume_inward_veto=True, pre_relief_span_m=wrist["events"][-3]["span_m"])
+    elif args.resume_partner:
         params["resume_partner"] = True
     if args.forearm:
         params["forearm_test"] = True
         print("Forearm replay: 30 cm grip target, 3 s observation, 18 cm collar lift")
     if args.partner_relief:
         params["partner_relief"] = True
-        print("14 cm wrist target, partner catch-up, 2 cm inward, 3 s observation")
+        print("Blocked inward move, settle and release left, 3 s observation" if inward_veto
+              else "14 cm wrist target, catch up, try 2 cm inward, 3 s observation")
     folder = Path("output/experiments") / f"{probe}_{time.time_ns()}"
     print("Input", rel, "Output", folder, flush=True)
     if args.dry_run:

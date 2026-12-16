@@ -107,7 +107,10 @@ class WristRetention:
                 if c.phase != "failure":
                     c.fit_envelopes(obs)
                     c.begin_entry(obs)
-                    if self.params.get("resume_partner"):
+                    if self.params.get("resume_inward_veto"):
+                        self.start_span = self.params["pre_relief_span_m"]
+                        self.change("partner_settle", restored=True, **self.spacing(obs))
+                    elif self.params.get("resume_partner"):
                         self.change("partner_forward", restored=True, **self.spacing(obs))
                     else:
                         self.events.append(dict(step=self.step, stage="restored_advance",
@@ -138,6 +141,10 @@ class WristRetention:
         self.stable = self.clear_ticks = 0
         self.recovering = self.slow = True
         self.recovery_log.append(dict(step=self.step, cause=cause, collision=hit))
+        if self.stage == "partner_inward" and cause == "command":
+            # Never retry a blocked inward command. Both bases coast to rest.
+            self.change("partner_settle", restored=False)
+            return np.zeros((2, 9), np.float32)
         if self.waits >= 20:
             return self.stop("Partner motion veto")
         return np.zeros((2, 9), np.float32)
@@ -190,7 +197,10 @@ class WristRetention:
         r, l = c.right, c.left
         if not np.isfinite(xy).all() or xy[l, 1] <= 0:
             return self.stop("Lost left grip depth during relief")
-        if self.ticks == 1:
+        if self.stage == "partner_settle":
+            if self.ticks > 40:
+                return self.stop("Partner release pose failed to settle")
+        elif self.ticks == 1:
             if self.stage == "partner_forward":
                 self.start_span = data["span_m"]
                 self.relief_goal = xy.copy()
@@ -208,6 +218,17 @@ class WristRetention:
             coast[i, 2] = v[i, 5] / 2.86
         if not c.sweep(obs, coast):
             return self.partner_hold("measured_motion", c.last_collision)
+        if self.stage == "partner_settle":
+            zero = np.zeros_like(coast)
+            if not c.sweep(obs, zero):
+                return self.partner_hold("stationary", c.last_collision)
+            still = speed < .015 and np.max(np.abs(v[:, 5])) < .03
+            self.stable = self.stable + 1 if still else 0
+            if self.stable >= 5:
+                self.change("release", fallback="inward_veto", depth_m=c.depth(obs),
+                            hands=c.entry_sample(obs),
+                            span_reduction_m=self.start_span-data["span_m"], **data)
+            return zero
         if self.recovering:
             zero = np.zeros_like(coast)
             if not c.sweep(obs, zero):
@@ -261,7 +282,7 @@ class WristRetention:
         if not closed[c.right]:
             return self.stop("Retained grip opened")
         p = np.asarray(obs["base_pose_world"])
-        if self.stage in ("partner_forward", "partner_inward"):
+        if self.stage in ("partner_forward", "partner_inward", "partner_settle"):
             if not closed[c.left]:
                 return self.stop("Left grip opened during relief")
             return self.partner_move(obs)

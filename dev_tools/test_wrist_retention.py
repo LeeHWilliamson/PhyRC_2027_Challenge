@@ -16,7 +16,7 @@ from bilateral_insertion import BilateralInsertion
 
 class TestWrist(unittest.TestCase):
     def exercise(self, left, blocked=False, missing=False, stuck=False, deep=False, resumed=False,
-                 relief=False, veto_partner=False, detour=False):
+                 relief=False, veto_partner=False, detour=False, inward=None):
         path = PART / "stretch.json"
         params = json.loads(path.read_text())
         params.update(robot_mask_model_path=str(path), hand_reference={})
@@ -26,7 +26,7 @@ class TestWrist(unittest.TestCase):
         probe.reset()
         c = probe.advance
         c.R = np.eye(3)
-        c.origin = np.array([0., -.116 if resumed else .16, 0.])
+        c.origin = np.array([0., -.116 if resumed else (.06 if inward else .16), 0.])
         c.hl = np.zeros((2, 3))
         c.yaw0 = np.zeros(2)
         c.side_order = [1-left, left]
@@ -42,12 +42,18 @@ class TestWrist(unittest.TestCase):
         if relief:
             obs["base_pose_world"][left, 0] = .28
             obs["base_pose_world"][1-left, 0] = -.24
+            if inward:
+                def sweep(obs, a, **kw):
+                    if probe.stage == "partner_inward":
+                        return not a.any()
+                    return probe.stage != "partner_settle" or inward != "unsafe"
+                c.sweep = sweep
             if veto_partner:
                 c.sweep = lambda obs, a, **kw: not a[1-left].any()
             if detour:
                 def obstructed(obs, a, **kw):
                     if probe.stage != "partner_forward":
-                        return True
+                        return sweep(obs, a, **kw) if inward else True
                     i = 1-left
                     if "base_offset" in kw:
                         x = obs["base_pose_world"][i, 0] + kw["base_offset"][i, 0]
@@ -75,7 +81,12 @@ class TestWrist(unittest.TestCase):
                     break
                 waiting = probe.stage == "after_release"
                 moving = probe.stage in ("partner_forward", "partner_inward")
+                settling = probe.stage == "partner_settle"
+                if settling and inward == "drift":
+                    obs["base_twist_world"][left, 0] = .02
                 a = probe(obs)
+                if settling:
+                    self.assertFalse(a.any())
                 if moving:
                     self.assertTrue(obs["gripper_close_command"].all())
                     self.assertFalse(a[:, 8].any())
@@ -92,6 +103,11 @@ class TestWrist(unittest.TestCase):
                 obs["base_pose_world"][:, :2] += a[:, :2]*.616*.05
                 obs["joint_position"][:, 3] += a[:, 3]*1.54*.05
                 obs["controller_target"][:, 0] = obs["joint_position"][:, 3]
+        if inward in ("unsafe", "drift"):
+            self.assertEqual(probe.stage, "failure")
+            self.assertTrue(obs["gripper_close_command"].all())
+            self.assertNotIn("release", [e["stage"] for e in probe.events])
+            return
         if veto_partner:
             self.assertEqual(probe.reason, "Partner motion veto")
             self.assertTrue(obs["gripper_close_command"].all())
@@ -108,9 +124,14 @@ class TestWrist(unittest.TestCase):
             if detour:
                 self.assertEqual(probe.recovery_log[0]["cause"], "measured_motion")
                 self.assertAlmostEqual(probe.lane, .04)
-                self.assertAlmostEqual(release["grip_xy_m"][1-left][0], -.22, delta=.009)
+                self.assertAlmostEqual(release["grip_xy_m"][1-left][0], -.28 if inward else -.22, delta=.009)
             self.assertLess(abs(release["lead_m"]), .03)
-            self.assertGreater(release["span_reduction_m"], .04)
+            if inward:
+                self.assertEqual(release["fallback"], "inward_veto")
+                self.assertEqual(steps["release"] - steps["partner_settle"], 5)
+                self.assertLessEqual(release["span_reduction_m"], 0.)
+            else:
+                self.assertGreater(release["span_reduction_m"], .04)
             self.assertLess(steps["partner_forward"], steps["partner_inward"])
             self.assertLess(steps["partner_inward"], steps["release"])
         if deep:
@@ -178,6 +199,16 @@ class TestWrist(unittest.TestCase):
     def test_coast_recovery_and_outward_leg(self):
         for left in (0, 1):
             self.exercise(left, relief=True, detour=True)
+
+    def test_inward_veto_releases_after_settling(self):
+        for left in (0, 1):
+            self.exercise(left, relief=True, inward="blocked", detour=True)
+
+    def test_unsafe_stationary_pose_prevents_release(self):
+        self.exercise(0, relief=True, inward="unsafe")
+
+    def test_continued_motion_prevents_release(self):
+        self.exercise(1, relief=True, inward="drift")
 
     def test_partner_veto_prevents_release(self):
         self.exercise(0, relief=True, veto_partner=True)

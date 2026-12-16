@@ -47,4 +47,6 @@ The [forearm comparison](PIPELINE.md#forearm-retention-comparison) uses the same
 
 [Partner relief replay](PIPELINE.md#partner-relief-replay) adds right-side catch-up and inward motion before release. The wrist and forearm baselines remain selectable.
 
-[Partner recovery](PIPELINE.md#partner-forward-veto-recovery) resumes the wrist probe directly from a partner forward veto. It does not rerun left insertion or apply to post-release checkpoints.
+[Partner recovery](PIPELINE.md#partner-forward-veto-recovery) resumes the wrist probe directly from a partner forward veto or a blocked inward command. It does not rerun left insertion or apply to post-release checkpoints.
+
+Seed 172 V5 (`0b9e6fc`) resumed the forward veto at step 38 of V4. Catch-up completed at replay step 125. The inward command was vetoed at step 203 with both grips closed. Span grew from 52.3 to 53.0 cm. V6 produced a left-only open command on the sixth call with the final V5 observation held constant. Physical release and retention remain unverified.

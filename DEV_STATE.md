@@ -6,7 +6,7 @@
 
 Optional passive hand coverage diagnostic: `COVERAGE=1 VIEWS=1 bash dev_tools/cloud.sh resume "$slot"` or add `--hand-coverage` to `run_fabric_entry.py`. Inspect `hand_coverage.jsonl` for per-camera blue fabric sector counts and sampled free space at the hand and two proximal sections. No controller feedback or threading certification; Isaac validation pending.
 
-Resume the V4 partner forward veto using `python3 dev_tools/run_fabric_entry.py --resume-partner --hand-coverage output/experiments/wrist_retention_1797392417856766560/trial_0000/slot_failure.npz`. Both grips remained closed at step 38. Check recovery_log, spacing_log and actual retention. Thirteen offline tests passed. Isaac replay pending.
+V6 seed 172. Run `python3 dev_tools/run_fabric_entry.py --resume-partner --hand-coverage output/experiments/wrist_retention_1797392952275398879/trial_0000/slot_failure.npz`. V5 completed catch-up but blocked inward motion. Inspect release, the following three seconds and the collar lift for wrist retention. Sixteen offline tests passed. Isaac replay pending.
 
 First priority is bilateral insertion. Lee observed right-hand misses on 9750 and 172. Test the [optional fabric depth experiment](PIPELINE.md#optional-fabric-depth-experiment) on 9750 from roll first. Offline checks passed. Isaac validation pending. Compare before/after gaps and actual hand entry before trying 172. Prioritize the first consequential failure in each run, not another broad redesign. Lee is separately debugging navigation on the VM; check his current results before duplicating work.
 
