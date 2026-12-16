@@ -4,29 +4,50 @@ import json
 from pathlib import Path
 import subprocess
 import time
+import numpy as np
 from run_dressing_probes import ROOT, OUTPUT, prepare_batch, valid_hands
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("slot", type=Path)
-    parser.add_argument("--pull", action="store_true", help="Resume a completed lower regrasp")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pull", action="store_true", help="Resume a completed lower regrasp")
+    mode.add_argument("--resume", action="store_true", help="Retry patch selection from failed V2 transfer")
     args = parser.parse_args()
     slot = args.slot.resolve(strict=True)
     rel = slot.relative_to(OUTPUT)
     report = json.loads(slot.with_name("report.json").read_text())
     d = report["diagnostics"]
     hands = report["params"]["hand_reference"]
-    expected = "lower_side_pull.py" if args.pull else "shoulder_feed.py"
-    if (slot.name != "slot_unverified.npz" or report["status"] != "unverified"
-        or not report.get("unverified_checkpoint_saved")
+    expected = "lower_side_pull.py" if args.pull or args.resume else "shoulder_feed.py"
+    if (slot.name != ("slot_failure.npz" if args.resume else "slot_unverified.npz")
+        or report["status"] != ("failure" if args.resume else "unverified")
+        or not report.get("failure_checkpoint_saved" if args.resume else "unverified_checkpoint_saved")
         or Path(report["controller"]).name != expected or d.get("partial_motion")
         or not valid_hands(hands) or d.get("collar_robot") not in (0,1)
         or (args.pull and (not d.get("closure_grips_m") or d.get("experiment") != "lower side regrasp only"))):
         parser.error("Expected matching completed shoulder feed or lower regrasp endpoint")
     params = dict(report["params"], collar_robot=d["collar_robot"],
-                  paired_traversal=True, staggered_pull=args.pull,
+                  paired_traversal=True, staggered_pull=args.pull, resume_lower=args.resume,
                   insertion_speed_m_s=.03)
+    if args.resume:
+        if (d.get("reason") != "No visible reachable upper patch"
+            or d.get("experiment") != "lower side regrasp only"
+            or d.get("resume_lower") or d.get("targets")):
+            parser.error("Expected original V2 patch selection failure")
+        side = 1-int(d["collar_robot"])
+        # These are public observation snapshots, not simulator state slots.
+        with np.load(slot.with_name("initial.npz"), allow_pickle=False) as initial:
+            fingers = initial["joint_position"][side,11:13].astype(float)
+        with np.load(slot.with_name("final.npz"), allow_pickle=False) as final:
+            p = final["base_pose_world"][side,:3].astype(float)
+        release = p - np.asarray(d["side_offset_m"],float) @ np.asarray(d["hand_frame_world"],float)
+        if not np.isfinite(np.r_[fingers,release,d["old_side_grip_m"]]).all():
+            parser.error("Invalid saved public release reference")
+        params.update(previous_closed_fingers=fingers.tolist(),
+                      previous_side_grip=d["old_side_grip_m"],
+                      previous_release_base=release.tolist())
     root = OUTPUT/"experiments"/f"lower_side_{time.time_ns()}"
     prepare_batch(root)
     folder = root/("pull" if args.pull else "regrasp")
