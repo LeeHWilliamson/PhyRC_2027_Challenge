@@ -4,6 +4,8 @@
 
 ## Current priorities · final sprint
 
+Active entry-verification probe (development only): `python3 dev_tools/run_raise_probe.py "$slot"` from a bilateral-grip insertion milestone or standalone saved endpoint with a same-episode hand reference. Optional 2 cm inward per robot, 0.5 s minimum settle, slow 5 cm bilateral lift, 2 s hold. A veto or timeout on the inward command skips slack; existing measured-motion and lift sweeps remain binding. Both grasps must remain closed. Outputs `report.json` (raise_samples, pre-lift baseline, actual inward/lift displacement, per-camera local blue-fabric height quantiles) and `hand_coverage.jsonl`. Quantile shifts compare visible populations, not tracked material points; no automatic threading verdict. Isaac validation pending. The integrated policy is unchanged.
+
 Optional passive hand coverage diagnostic: `COVERAGE=1 VIEWS=1 bash dev_tools/cloud.sh resume "$slot"` or add `--hand-coverage` to `run_fabric_entry.py`. Inspect `hand_coverage.jsonl` for per-camera blue fabric sector counts and sampled free space at the hand and two proximal sections. No controller feedback or threading certification; Isaac validation pending.
 
 V12 seed 172 completed side closure. Fabric capture is unverified. Next is [coordinated shoulder feed](PIPELINE.md#coordinated-shoulder-feed) from the V12 endpoint. Inspect both arms and the fabric at the new grasp after 5 cm. Isaac pending.
