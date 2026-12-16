@@ -166,7 +166,11 @@ class InsertionWiden(FormationTurn):
                         self.last_collision=dict(step=self.total,robot=i,component=name,horizon_s=dt,
                             points_world_m=self.points[hit][:30].tolist(),sources=self.sources[hit][:30].tolist(),
                             observation_steps=self.source_steps[hit][:30].tolist(),
-                            rgb=[self.memory_rows[j].get('rgb') for j in np.flatnonzero(hit)[:30]])
+                            rgb=[self.memory_rows[j].get('rgb') for j in np.flatnonzero(hit)[:30]],
+                            persistent=[bool(self.persistent[j]) for j in np.flatnonzero(hit)[:30]],
+                            observation_counts=[int(self.memory_rows[j]["count"]) for j in np.flatnonzero(hit)[:30]],
+                            age_ticks=[int(self.total-self.source_steps[j]) for j in np.flatnonzero(hit)[:30]],
+                            clear_counts=[int(self.memory_rows[j].get("clear_count",0)) for j in np.flatnonzero(hit)[:30]])
                         return False
                     bb.append((name,lo,hi))
                 boxes.append(bb)
