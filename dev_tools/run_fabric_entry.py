@@ -22,8 +22,12 @@ def main():
     mode.add_argument("--wrist-test", action="store_true", help="Left wrist, release, front collar lift and stop")
     mode.add_argument("--resume-wrist", action="store_true",
                       help="Resume a wrist travel stall from slot_failure.npz and adjacent report")
+    mode.add_argument("--resume-partner", action="store_true",
+                      help="Resume pre-release partner forward veto from slot_failure.npz")
     mode.add_argument("--left-first", action="store_true", help="Run staggered insertion instead of depth alignment")
     args = parser.parse_args()
+    args.partner_relief = args.partner_relief or args.resume_partner
+    args.resume_wrist = args.resume_wrist or args.resume_partner
     args.wrist_test = args.wrist_test or args.resume_wrist
     if args.partner_relief and (not args.wrist_test or args.forearm):
         parser.error("--partner-relief requires --wrist-test or --resume-wrist without --forearm")
@@ -36,8 +40,14 @@ def main():
         prior = json.loads(slot.with_name("report.json").read_text())
         wrist = prior["diagnostics"].get("wrist_test", {})
         if (slot.name != "slot_failure.npz" or not prior.get("failure_checkpoint_saved")
-                or Path(prior["controller"]).name != "wrist_retention.py"
-                or wrist.get("reason") != "Single-side travel stalled before wrist target"):
+                or Path(prior["controller"]).name != "wrist_retention.py"):
+            parser.error("Expected a wrist failure checkpoint")
+        if args.resume_partner:
+            stages = [e["stage"] for e in wrist.get("events", [])]
+            if (not wrist.get("partner_relief") or stages[-2:] != ["partner_forward", "failure"]
+                    or wrist.get("reason") not in ("Partner measured-motion veto", "Partner motion veto")):
+                parser.error("Expected a partner forward veto before release")
+        elif wrist.get("reason") != "Single-side travel stalled before wrist target":
             parser.error("Expected a pre-release wrist travel failure")
         hands = prior["params"]["hand_reference"]
     else:
@@ -53,6 +63,8 @@ def main():
                   hand_reference=hands, insertion_speed_m_s=.25)
     if args.resume_wrist:
         params["resume_wrist_advance"] = True
+    if args.resume_partner:
+        params["resume_partner"] = True
     if args.forearm:
         params["forearm_test"] = True
         print("Forearm replay: 30 cm grip target, 3 s observation, 18 cm collar lift")

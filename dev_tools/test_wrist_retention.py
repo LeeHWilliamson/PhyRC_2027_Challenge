@@ -16,7 +16,7 @@ from bilateral_insertion import BilateralInsertion
 
 class TestWrist(unittest.TestCase):
     def exercise(self, left, blocked=False, missing=False, stuck=False, deep=False, resumed=False,
-                 relief=False, veto_partner=False):
+                 relief=False, veto_partner=False, detour=False):
         path = PART / "stretch.json"
         params = json.loads(path.read_text())
         params.update(robot_mask_model_path=str(path), hand_reference={})
@@ -43,7 +43,18 @@ class TestWrist(unittest.TestCase):
             obs["base_pose_world"][left, 0] = .28
             obs["base_pose_world"][1-left, 0] = -.24
             if veto_partner:
-                c.sweep = lambda obs, a: not a[1-left].any()
+                c.sweep = lambda obs, a, **kw: not a[1-left].any()
+            if detour:
+                def obstructed(obs, a, **kw):
+                    if probe.stage != "partner_forward":
+                        return True
+                    i = 1-left
+                    if "base_offset" in kw:
+                        x = obs["base_pose_world"][i, 0] + kw["base_offset"][i, 0]
+                        return x <= -.275
+                    # Simulate a transient measured-velocity veto after starting.
+                    return not (probe.ticks == 3 and a[i, 1] > 0)
+                c.sweep = obstructed
         with patch("contact_tolerant_insertion.ContactTolerantInsertion.begin_entry",
                    BilateralInsertion.start_advance):
             c.begin_entry(obs)
@@ -94,6 +105,10 @@ class TestWrist(unittest.TestCase):
         self.assertEqual(steps["collar"] - steps["after_release"], 60 if deep or relief else 20)
         if relief:
             release = next(e for e in probe.events if e["stage"] == "release")
+            if detour:
+                self.assertEqual(probe.recovery_log[0]["cause"], "measured_motion")
+                self.assertAlmostEqual(probe.lane, .04)
+                self.assertAlmostEqual(release["grip_xy_m"][1-left][0], -.22, delta=.009)
             self.assertLess(abs(release["lead_m"]), .03)
             self.assertGreater(release["span_reduction_m"], .04)
             self.assertLess(steps["partner_forward"], steps["partner_inward"])
@@ -159,6 +174,10 @@ class TestWrist(unittest.TestCase):
     def test_partner_relief(self):
         for left in (0, 1):
             self.exercise(left, relief=True)
+
+    def test_coast_recovery_and_outward_leg(self):
+        for left in (0, 1):
+            self.exercise(left, relief=True, detour=True)
 
     def test_partner_veto_prevents_release(self):
         self.exercise(0, relief=True, veto_partner=True)

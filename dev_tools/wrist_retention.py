@@ -67,10 +67,19 @@ class WristRetention:
         self.reason = None
         self.max_drift = 0.
         self.spacing_log = []
-        self.stable = self.waits = 0
+        self.stable = self.waits = self.clear_ticks = 0
+        self.slow = self.recovering = bool(self.params.get("resume_partner"))
+        self.lane = 0.
+        self.detour_y = None
+        self.recovery_log = []
 
     @property
     def phase(self):
+        if self.stage in ("partner_forward", "partner_inward"):
+            if self.recovering:
+                return self.stage + "_brake"
+            if self.detour_y is not None:
+                return "partner_outward"
         if self.stage == "after_release" and self.observe_ticks == 60:
             # stage_runner captures debug views whenever this label changes.
             return f"after_release_{self.ticks // 10 * 500:04d}ms"
@@ -98,8 +107,11 @@ class WristRetention:
                 if c.phase != "failure":
                     c.fit_envelopes(obs)
                     c.begin_entry(obs)
-                    self.events.append(dict(step=self.step, stage="restored_advance",
-                                            depth_m=c.depth(obs)))
+                    if self.params.get("resume_partner"):
+                        self.change("partner_forward", restored=True, **self.spacing(obs))
+                    else:
+                        self.events.append(dict(step=self.step, stage="restored_advance",
+                                                depth_m=c.depth(obs)))
             if self.advance.status(obs) == "failure":
                 self.stop(self.advance.result.get("reason", "Insertion failed"))
         elif self.stage == "collar":
@@ -121,6 +133,47 @@ class WristRetention:
         return dict(grip_xy_m=xy.tolist(), span_m=float(np.linalg.norm(grasps[0]-grasps[1])),
                     lead_m=float(xy[c.left, 1]-xy[c.right, 1]))
 
+    def partner_hold(self, cause, hit):
+        self.waits += 1
+        self.stable = self.clear_ticks = 0
+        self.recovering = self.slow = True
+        self.recovery_log.append(dict(step=self.step, cause=cause, collision=hit))
+        if self.waits >= 20:
+            return self.stop("Partner motion veto")
+        return np.zeros((2, 9), np.float32)
+
+    def choose_lane(self, obs, xy):
+        # Screen a lateral leg followed by a slow forward leg on the fresh map.
+        # Offsets are absolute relative to the original lane, never cumulative.
+        c = self.advance
+        r = c.right
+        p = np.asarray(obs["base_pose_world"])
+        remaining = max(0., self.relief_goal[r, 1] - xy[r, 1])
+        a = np.zeros((2, 9), np.float32)
+        a[r, :2] = (rotation_wxyz(p[r, 3:]).T @ c.R[1])[:2] * .04 / .616
+        times = np.linspace(0., remaining/.04, max(2, int(np.ceil(remaining/.005))+1))
+        for outward in (0., .02, .04, .05):
+            if outward < self.lane:
+                continue
+            x = self.nominal_x - outward
+            offset = np.zeros((2, 2))
+            offset[r] = (x - xy[r, 0]) * c.R[0, :2]
+            clear, hit = c.correction_clear(obs, offset)
+            if clear:
+                old = c.last_collision
+                c.last_collision = None
+                clear = c.sweep(obs, a, horizons=times, base_offset=offset, prospective=True)
+                hit = c.last_collision
+                c.last_collision = old
+            self.recovery_log.append(dict(step=self.step, candidate_m=outward,
+                                          clear=bool(clear), collision=hit))
+            if clear:
+                self.lane = outward
+                self.relief_goal[r, 0] = x
+                self.detour_y = float(xy[r, 1]) if abs(x-xy[r, 0]) > .004 else None
+                return True
+        return False
+
     def partner_move(self, obs):
         # This is a separate two-grip maneuver, without the left-only travel goal.
         c = self.advance
@@ -141,18 +194,41 @@ class WristRetention:
             if self.stage == "partner_forward":
                 self.start_span = data["span_m"]
                 self.relief_goal = xy.copy()
+                self.nominal_x = float(xy[r, 0])
                 # Leave at most a small longitudinal stagger. Never back the partner up.
                 self.relief_goal[r, 1] += np.clip(data["lead_m"] - .015, 0., .35)
             else:
-                self.relief_goal[r, 0] = xy[r, 0] + .02
-        err = self.relief_goal - xy
-        if self.ticks == 1 or self.ticks % 5 == 0:
-            self.spacing_log.append(dict(step=self.step, stage=self.stage,
-                                         goal_xy_m=self.relief_goal.tolist(), **data))
-        if self.ticks > 150:
+                self.relief_goal[r, 0] = self.nominal_x + .02
+        if self.ticks > (300 if self.slow else 150):
             return self.stop("Partner motion failed to settle")
         speed = np.max(np.linalg.norm(v[:, :2], axis=1))
-        close = np.max(np.linalg.norm(err, axis=1)) < .009
+        coast = np.zeros((2, 9), np.float32)
+        for i in (0, 1):
+            coast[i, :2] = (rotation_wxyz(p[i, 3:]).T @ v[i, :3])[:2] / .616
+            coast[i, 2] = v[i, 5] / 2.86
+        if not c.sweep(obs, coast):
+            return self.partner_hold("measured_motion", c.last_collision)
+        if self.recovering:
+            zero = np.zeros_like(coast)
+            if not c.sweep(obs, zero):
+                return self.partner_hold("stationary", c.last_collision)
+            self.clear_ticks = self.clear_ticks + 1 if speed < .015 else 0
+            if self.clear_ticks < 3:
+                return zero
+            if self.stage == "partner_forward" and not self.choose_lane(obs, xy):
+                return self.partner_hold("no_clear_lane", None)
+            self.recovering = False
+        target = self.relief_goal.copy()
+        if self.detour_y is not None:
+            if abs(xy[r, 0] - target[r, 0]) < .003 and speed < .015:
+                self.detour_y = None
+            else:
+                target[r, 1] = self.detour_y
+        err = target - xy
+        if self.ticks == 1 or self.ticks % 5 == 0:
+            self.spacing_log.append(dict(step=self.step, stage=self.stage,
+                                         goal_xy_m=target.tolist(), **data))
+        close = self.detour_y is None and np.max(np.linalg.norm(err, axis=1)) < .009
         self.stable = self.stable + 1 if close and speed < .018 else 0
         if self.stable >= 5:
             self.stable = 0
@@ -166,19 +242,10 @@ class WristRetention:
             return np.zeros((2, 9), np.float32)
         # Hold the left grasp against drift while tracking right grip position.
         goal = p[:, :2] + err @ c.R[:2, :2]
-        cap = .10 if self.stage == "partner_forward" else .04
+        cap = .10 if self.stage == "partner_forward" and not self.slow else .04
         a = BilateralInsertion.base_commands(c, obs, goal, cap)
-        coast = np.zeros_like(a)
-        for i in (0, 1):
-            coast[i, :2] = (rotation_wxyz(p[i, 3:]).T @ v[i, :3])[:2] / .616
-            coast[i, 2] = v[i, 5] / 2.86
-        if not c.sweep(obs, coast):
-            return self.stop("Partner measured-motion veto")
         if not c.sweep(obs, a):
-            if self.waits >= 20 or not c.sweep(obs, np.zeros_like(a)):
-                return self.stop("Partner motion veto")
-            self.waits += 1
-            return np.zeros_like(a)
+            return self.partner_hold("command", c.last_collision)
         return a
 
     def __call__(self, obs):
@@ -262,7 +329,7 @@ class WristRetention:
                                observe_ticks=self.observe_ticks,
                                release_samples=self.release_samples,
                                partner_relief=self.relief, spacing_log=self.spacing_log,
-                               partner_veto_ticks=self.waits,
+                               partner_veto_ticks=self.waits, recovery_log=self.recovery_log,
                                max_stationary_base_drift_m=self.max_drift,
                                left_robot=self.advance.result.get("left_robot"),
                                retention_verified=False)

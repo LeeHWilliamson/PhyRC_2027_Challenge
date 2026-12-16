@@ -46,3 +46,5 @@ Use [PIPELINE.md](PIPELINE.md) for stage order and [DEV_STATE.md](DEV_STATE.md) 
 The [forearm comparison](PIPELINE.md#forearm-retention-comparison) uses the same launcher with `--forearm`. Omitting it preserves the 14 cm wrist target and one-second observation.
 
 [Partner relief replay](PIPELINE.md#partner-relief-replay) adds right-side catch-up and inward motion before release. The wrist and forearm baselines remain selectable.
+
+[Partner recovery](PIPELINE.md#partner-forward-veto-recovery) resumes the wrist probe directly from a partner forward veto. It does not rerun left insertion or apply to post-release checkpoints.
