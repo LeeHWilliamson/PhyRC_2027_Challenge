@@ -8,10 +8,8 @@ from geometry import rotation_wxyz
 
 def rank(row, side=None):
     """Rank visible rim envelopes, not certified free aperture."""
-    m = row.get("metrics")
+    m = row.get("garment_metrics")
     if not m or any(s is None for s in m["sides"]):
-        return None
-    if min(row["lateral_coverage_m"]) < 0:
         return None
     h = [s["height_m"] for s in m["sides"]]
     return min(h) if side is None else h[side] + .25*h[1-side]
@@ -39,6 +37,7 @@ class ApertureProbe(BilateralInsertion):
                      for cm in range(6)]
         self.result.update(limitation="Visible gold-rim envelope, not certified free aperture or threading",
                            aperture_target_m=[.06,.08],
+                           ranking="Garment-relative quarter-width sections; hand coverage diagnostic only",
                            stagger_method="Retract opposite gripper; never command approach toward hands",
                            no_release=True)
         self.next_job()
@@ -61,6 +60,8 @@ class ApertureProbe(BilateralInsertion):
     def read_sample(self, obs):
         m = None
         depth = None
+        garment = None
+        garment_sections = None
         coverage = None
         error = None
         try:
@@ -68,6 +69,13 @@ class ApertureProbe(BilateralInsertion):
             m = local_metrics(p,h)
             depth = [section(p,x[0],band=.045) for x in h]
             coverage = [float(h[0,0]-m["bounds_m"][0]),float(m["bounds_m"][1]-h[1,0])]
+            # Sample at 25% and 75% of the observed hem width, independent of hand alignment.
+            lo, hi = m["bounds_m"]
+            x = lo + np.array([.25,.75])*(hi-lo)
+            refs = np.column_stack((x,np.zeros(2),np.full(2,np.median(p[:,2]))))
+            garment = local_metrics(p,refs)
+            garment_sections = [section(p,v,band=.045) for v in x]
+            garment["section_x_m"] = x.tolist()
         except (ValueError,StopIteration) as exc:
             error = str(exc)
         poses = np.asarray(obs["base_pose_world"],float)[:,:2].copy()
@@ -75,6 +83,7 @@ class ApertureProbe(BilateralInsertion):
         grips = self.measure(obs)[0]
         return dict(label=self.label,stage=self.stage,step=self.total-1,
                     outcome=self.outcome,metrics=m,sections=depth,
+                    garment_metrics=garment,garment_sections=garment_sections,
                     lateral_coverage_m=coverage,error=error,
                     bases_world_xy=poses.tolist(),roll_rad=rolls.tolist(),
                     actual_base_delta_local_m=((poses-self.start)@self.R[:2,:2].T).tolist(),
@@ -94,22 +103,23 @@ class ApertureProbe(BilateralInsertion):
             return
         if score is not None and (self.best is None or score>self.best["score_m"]):
             self.best = row
-        # Stop this sweep on loss of lateral coverage or blocked movement.
-        stop = (row["outcome"]!="target reached" or score is None)
+        # Unknown optical measurements are not motion failures. Keep sampling
+        # the bounded sweep; only rank configurations with usable measurements.
+        stop = row["outcome"]!="target reached"
         self.pending = None
         self.index += 1
         if not stop and self.index<len(self.jobs):
             self.next_job()
             return
         if self.best is None:
-            self.fail("No measurable configuration with bilateral lateral coverage")
+            self.fail("No measurable garment-relative aperture configuration in sweep")
             return
         best = self.best
         self.result["best_"+self.stage] = best
         base = np.asarray(best["bases_world_xy"])
         rolls = np.asarray(best["roll_rad"])
         if self.stage=="slack":
-            self.target_side = int(np.argmin([s["height_m"] for s in best["metrics"]["sides"]]))
+            self.target_side = int(np.argmin([s["height_m"] for s in best["garment_metrics"]["sides"]]))
             self.result["target_side_index"] = self.target_side
             self.stage = "stagger"
             partner = int(self.side_order[1-self.target_side])
