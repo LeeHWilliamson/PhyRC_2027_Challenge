@@ -15,11 +15,13 @@ from bilateral_insertion import BilateralInsertion
 
 
 class TestWrist(unittest.TestCase):
-    def exercise(self, left, blocked=False, missing=False, stuck=False, deep=False, resumed=False):
+    def exercise(self, left, blocked=False, missing=False, stuck=False, deep=False, resumed=False,
+                 relief=False, veto_partner=False):
         path = PART / "stretch.json"
         params = json.loads(path.read_text())
         params.update(robot_mask_model_path=str(path), hand_reference={})
         params["forearm_test"] = deep
+        params["partner_relief"] = relief
         probe = make_controller(params)
         probe.reset()
         c = probe.advance
@@ -37,6 +39,11 @@ class TestWrist(unittest.TestCase):
         obs = dict(gripper_close_command=np.ones((2, 1), bool), base_pose_world=np.tile([0., 0., 0., 1., 0., 0., 0.], (2, 1)),
                    base_twist_world=np.zeros((2, 6)), joint_position=c.q0.copy(),
                    controller_target=np.zeros((2, 6)))
+        if relief:
+            obs["base_pose_world"][left, 0] = .28
+            obs["base_pose_world"][1-left, 0] = -.24
+            if veto_partner:
+                c.sweep = lambda obs, a: not a[1-left].any()
         with patch("contact_tolerant_insertion.ContactTolerantInsertion.begin_entry",
                    BilateralInsertion.start_advance):
             c.begin_entry(obs)
@@ -56,11 +63,16 @@ class TestWrist(unittest.TestCase):
                 if probe.status(obs) != "running":
                     break
                 waiting = probe.stage == "after_release"
+                moving = probe.stage in ("partner_forward", "partner_inward")
                 a = probe(obs)
+                if moving:
+                    self.assertTrue(obs["gripper_close_command"].all())
+                    self.assertFalse(a[:, 8].any())
+                else:
+                    self.assertFalse(np.any(a[1-left]))
                 if waiting:
                     self.assertFalse(a.any())
                 self.assertTrue(np.isfinite(a).all() and np.max(abs(a)) <= 1.)
-                self.assertFalse(np.any(a[1-left]))
                 if a[left, 8] < 0:
                     self.assertGreaterEqual(c.depth(obs), .29 if deep else .125)
                 if a[left, 8] and not stuck:
@@ -69,13 +81,23 @@ class TestWrist(unittest.TestCase):
                 obs["base_pose_world"][:, :2] += a[:, :2]*.616*.05
                 obs["joint_position"][:, 3] += a[:, 3]*1.54*.05
                 obs["controller_target"][:, 0] = obs["joint_position"][:, 3]
+        if veto_partner:
+            self.assertEqual(probe.reason, "Partner motion veto")
+            self.assertTrue(obs["gripper_close_command"].all())
+            return
         if blocked or missing or stuck:
             self.assertEqual(probe.status(obs), "failure", probe.events)
             self.assertEqual(probe.collar is None, blocked or stuck)
             return
         self.assertEqual(probe.status(obs), "unverified", probe.events)
         steps = {e["stage"]: e["step"] for e in probe.events}
-        self.assertEqual(steps["collar"] - steps["after_release"], 60 if deep else 20)
+        self.assertEqual(steps["collar"] - steps["after_release"], 60 if deep or relief else 20)
+        if relief:
+            release = next(e for e in probe.events if e["stage"] == "release")
+            self.assertLess(abs(release["lead_m"]), .03)
+            self.assertGreater(release["span_reduction_m"], .04)
+            self.assertLess(steps["partner_forward"], steps["partner_inward"])
+            self.assertLess(steps["partner_inward"], steps["release"])
         if deep:
             self.assertEqual([r["elapsed_s"] for r in probe.release_samples], [.5, 1., 1.5, 2., 2.5])
             self.assertAlmostEqual(c.distance, .184 if resumed else .46)
@@ -133,6 +155,13 @@ class TestWrist(unittest.TestCase):
 
     def test_forearm_block(self):
         self.exercise(0, deep=True, blocked=True)
+
+    def test_partner_relief(self):
+        for left in (0, 1):
+            self.exercise(left, relief=True)
+
+    def test_partner_veto_prevents_release(self):
+        self.exercise(0, relief=True, veto_partner=True)
 
     def test_left_zero(self):
         self.exercise(0)

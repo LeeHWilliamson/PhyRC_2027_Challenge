@@ -1,6 +1,8 @@
 """One left-wrist retention experiment. No traversal or partner handoff."""
 import numpy as np
 
+from bilateral_insertion import BilateralInsertion
+from geometry import rotation_wxyz
 from contact_tolerant_insertion import ContactTolerantInsertion
 from rear_neckline_grasp import RearNecklineGrasp
 
@@ -50,7 +52,8 @@ class WristAdvance(ContactTolerantInsertion):
 class WristRetention:
     def __init__(self, params):
         self.params = dict(params, hem_lift_m=.18)
-        self.observe_ticks = 60 if params.get("forearm_test") else 20
+        self.relief = bool(params.get("partner_relief"))
+        self.observe_ticks = 60 if self.relief or params.get("forearm_test") else 20
         self.advance = WristAdvance(self.params)
         self.reset()
 
@@ -63,6 +66,8 @@ class WristRetention:
         self.release_samples = []
         self.reason = None
         self.max_drift = 0.
+        self.spacing_log = []
+        self.stable = self.waits = 0
 
     @property
     def phase(self):
@@ -109,6 +114,73 @@ class WristRetention:
                     self.change("done", achieved_lift_m=float(rise))
         return {"failure": "failure", "done": "unverified"}.get(self.stage, "running")
 
+    def spacing(self, obs):
+        c = self.advance
+        grasps = c.measure(obs)[0]
+        xy = ((grasps - c.origin) @ c.R.T)[:, :2]
+        return dict(grip_xy_m=xy.tolist(), span_m=float(np.linalg.norm(grasps[0]-grasps[1])),
+                    lead_m=float(xy[c.left, 1]-xy[c.right, 1]))
+
+    def partner_move(self, obs):
+        # This is a separate two-grip maneuver, without the left-only travel goal.
+        c = self.advance
+        c.total += 1
+        if not c.guard(obs):
+            return self.stop(c.result.get("reason", "Partner grip lost"))
+        c.refresh(obs)
+        if c.mask.runtime_hold:
+            return self.stop("Partner FK mismatch")
+        p = np.asarray(obs["base_pose_world"], float)
+        v = np.asarray(obs["base_twist_world"], float)
+        data = self.spacing(obs)
+        xy = np.asarray(data["grip_xy_m"])
+        r, l = c.right, c.left
+        if not np.isfinite(xy).all() or xy[l, 1] <= 0:
+            return self.stop("Lost left grip depth during relief")
+        if self.ticks == 1:
+            if self.stage == "partner_forward":
+                self.start_span = data["span_m"]
+                self.relief_goal = xy.copy()
+                # Leave at most a small longitudinal stagger. Never back the partner up.
+                self.relief_goal[r, 1] += np.clip(data["lead_m"] - .015, 0., .35)
+            else:
+                self.relief_goal[r, 0] = xy[r, 0] + .02
+        err = self.relief_goal - xy
+        if self.ticks == 1 or self.ticks % 5 == 0:
+            self.spacing_log.append(dict(step=self.step, stage=self.stage,
+                                         goal_xy_m=self.relief_goal.tolist(), **data))
+        if self.ticks > 150:
+            return self.stop("Partner motion failed to settle")
+        speed = np.max(np.linalg.norm(v[:, :2], axis=1))
+        close = np.max(np.linalg.norm(err, axis=1)) < .009
+        self.stable = self.stable + 1 if close and speed < .018 else 0
+        if self.stable >= 5:
+            self.stable = 0
+            if self.stage == "partner_forward":
+                self.change("partner_inward", hands=c.entry_sample(obs), **data)
+            else:
+                if data["span_m"] >= self.start_span:
+                    return self.stop("Grip separation did not decrease")
+                self.change("release", depth_m=c.depth(obs), hands=c.entry_sample(obs),
+                            span_reduction_m=self.start_span-data["span_m"], **data)
+            return np.zeros((2, 9), np.float32)
+        # Hold the left grasp against drift while tracking right grip position.
+        goal = p[:, :2] + err @ c.R[:2, :2]
+        cap = .10 if self.stage == "partner_forward" else .04
+        a = BilateralInsertion.base_commands(c, obs, goal, cap)
+        coast = np.zeros_like(a)
+        for i in (0, 1):
+            coast[i, :2] = (rotation_wxyz(p[i, 3:]).T @ v[i, :3])[:2] / .616
+            coast[i, 2] = v[i, 5] / 2.86
+        if not c.sweep(obs, coast):
+            return self.stop("Partner measured-motion veto")
+        if not c.sweep(obs, a):
+            if self.waits >= 20 or not c.sweep(obs, np.zeros_like(a)):
+                return self.stop("Partner motion veto")
+            self.waits += 1
+            return np.zeros_like(a)
+        return a
+
     def __call__(self, obs):
         zero = np.zeros((2, 9), np.float32)
         if self.status(obs) != "running":
@@ -120,10 +192,15 @@ class WristRetention:
             return c(obs)  # normal two-robot preparation from roll
         closed = np.asarray(obs["gripper_close_command"], bool).reshape(2)
         if not closed[c.right]:
-            return self.stop("Stationary grip opened")
+            return self.stop("Retained grip opened")
         p = np.asarray(obs["base_pose_world"])
-        self.max_drift = max(self.max_drift, float(np.linalg.norm(
-            p[c.right, :2] - c.stationary_start)))
+        if self.stage in ("partner_forward", "partner_inward"):
+            if not closed[c.left]:
+                return self.stop("Left grip opened during relief")
+            return self.partner_move(obs)
+        if not self.relief or self.stage in ("entry", "before_release"):
+            self.max_drift = max(self.max_drift, float(np.linalg.norm(
+                p[c.right, :2] - c.stationary_start)))
         if self.stage == "entry":
             if not closed[c.left]:
                 return self.stop("Left grip opened during advance")
@@ -148,7 +225,7 @@ class WristRetention:
                 depth = c.depth(obs)
                 if not np.isfinite(depth) or depth <= 0:
                     return self.stop("Left grip no longer past the hand plane")
-                self.change("release", depth_m=depth,
+                self.change("partner_forward" if self.relief else "release", depth_m=depth,
                             recoil_m=self.events[-1]["depth_m"] - depth,
                             hands=c.entry_sample(obs))
             return zero
@@ -184,6 +261,8 @@ class WristRetention:
                                target_depth_m=self.advance.past_center,
                                observe_ticks=self.observe_ticks,
                                release_samples=self.release_samples,
+                               partner_relief=self.relief, spacing_log=self.spacing_log,
+                               partner_veto_ticks=self.waits,
                                max_stationary_base_drift_m=self.max_drift,
                                left_robot=self.advance.result.get("left_robot"),
                                retention_verified=False)

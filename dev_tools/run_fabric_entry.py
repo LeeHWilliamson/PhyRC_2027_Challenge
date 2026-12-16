@@ -14,6 +14,8 @@ def main():
     parser.add_argument("slot", type=Path)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--hand-coverage", action="store_true", help="Record temporal circumferential evidence")
+    parser.add_argument("--partner-relief", action="store_true",
+                        help="14 cm wrist test with partner catch-up and inward motion")
     parser.add_argument("--forearm", action="store_true",
                         help="Target 30 cm past hand center and observe for 3 s after opening")
     mode = parser.add_mutually_exclusive_group()
@@ -23,6 +25,8 @@ def main():
     mode.add_argument("--left-first", action="store_true", help="Run staggered insertion instead of depth alignment")
     args = parser.parse_args()
     args.wrist_test = args.wrist_test or args.resume_wrist
+    if args.partner_relief and (not args.wrist_test or args.forearm):
+        parser.error("--partner-relief requires --wrist-test or --resume-wrist without --forearm")
     if args.forearm and not args.wrist_test:
         parser.error("--forearm requires --wrist-test or --resume-wrist")
     probe = "wrist_retention" if args.wrist_test else "left_first" if args.left_first else "fabric_entry"
@@ -52,6 +56,9 @@ def main():
     if args.forearm:
         params["forearm_test"] = True
         print("Forearm replay: 30 cm grip target, 3 s observation, 18 cm collar lift")
+    if args.partner_relief:
+        params["partner_relief"] = True
+        print("14 cm wrist target, partner catch-up, 2 cm inward, 3 s observation")
     folder = Path("output/experiments") / f"{probe}_{time.time_ns()}"
     print("Input", rel, "Output", folder, flush=True)
     if args.dry_run:
@@ -72,7 +79,8 @@ def main():
         test = d.get("wrist_test", {})
         print("Wrist test", test.get("phase"), test.get("reason"), "lift (m)", d.get("achieved_lift_m"))
         for event in test.get("events", []):
-            print(event["step"], event["stage"], "grip depth (m)", event.get("depth_m"))
+            print(event["step"], event["stage"], "grip depth (m)", event.get("depth_m"),
+                  "span (m)", event.get("span_m"))
     if args.left_first:
         seq = report.get("diagnostics", {}).get("sequential", {})
         for event in seq.get("events", []):
