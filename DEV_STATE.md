@@ -4,7 +4,7 @@
 
 ## Current priorities · final sprint
 
-Compare [left-first insertion](PIPELINE.md#left-first-insertion-probe) from seed 172 roll with the common-axis experiment. The first 172 depth replay skipped correction due to missing bands. Check the revised replay separately. Left-first has passed offline kinematic tests only. Default policy unchanged.
+Next test is the [left wrist retention replay](PIPELINE.md#wrist-retention-replay) on seed 172. The preceding left-first run did not establish bilateral threading. Check whether the shirt stays around the left wrist during release and neckline lift. Offline tests passed, Isaac pending. Default policy unchanged.
 
 First priority is bilateral insertion. Lee observed right-hand misses on 9750 and 172. Test the [optional fabric depth experiment](PIPELINE.md#optional-fabric-depth-experiment) on 9750 from roll first. Offline checks passed. Isaac validation pending. Compare before/after gaps and actual hand entry before trying 172. Prioritize the first consequential failure in each run, not another broad redesign. Lee is separately debugging navigation on the VM; check his current results before duplicating work.
 

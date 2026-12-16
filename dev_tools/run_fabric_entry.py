@@ -13,9 +13,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("slot", type=Path)
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--left-first", action="store_true", help="Run staggered insertion instead of depth alignment")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--wrist-test", action="store_true", help="Left wrist, release, front collar lift and stop")
+    mode.add_argument("--left-first", action="store_true", help="Run staggered insertion instead of depth alignment")
     args = parser.parse_args()
-    probe = "left_first" if args.left_first else "fabric_entry"
+    probe = "wrist_retention" if args.wrist_test else "left_first" if args.left_first else "fabric_entry"
     slot = args.slot.resolve(strict=True)
     rel = slot.relative_to((ROOT / "output").resolve())
     state = json.loads(slot.with_name("state.json").read_text())
@@ -36,12 +38,18 @@ def main():
                     "--controller", f"/project/dev_tools/{probe}.py",
                     "--slot", str(Path("/output") / rel), "--output", "/" + str(folder),
                     "--params", json.dumps(params, separators=(",", ":")),
-                    "--steps", "1600", "--repeats", "1", "--settle-steps", "0",
+                    "--steps", "3600" if args.wrist_test else "1600", "--repeats", "1", "--settle-steps", "0",
                     "--debug-views", "--log-every", "10", "--save-failure"],
                    cwd=ROOT, check=True)
     trial = ROOT / folder / "trial_0000"
     report = json.loads((trial / "report.json").read_text())
     print("Status", report["status"], "Report", trial / "report.json")
+    if args.wrist_test:
+        d = report.get("diagnostics", {})
+        test = d.get("wrist_test", {})
+        print("Wrist test", test.get("phase"), test.get("reason"), "lift (m)", d.get("achieved_lift_m"))
+        for event in test.get("events", []):
+            print(event["step"], event["stage"], "grip depth (m)", event.get("depth_m"))
     if args.left_first:
         seq = report.get("diagnostics", {}).get("sequential", {})
         for event in seq.get("events", []):

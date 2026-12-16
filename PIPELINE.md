@@ -76,3 +76,9 @@ From a roll milestone run `python3 dev_tools/run_fabric_entry.py "$slot"` for on
 ## Left-first insertion probe
 
 Use `python3 dev_tools/run_fabric_entry.py --left-first "$slot"` with a roll milestone. This alternative uses the original preparation without the common-axis correction. Both robots approach to about 6 cm short of the estimated hand plane using grasp midpoint travel. The person's left side leads by up to 10 cm. Inspect the inspect_right view for actual engagement. Three stable right rim center estimates can command up to 2 cm vertical correction on that side. The right side catches up and both finish the remaining 4 cm together. Travel triggers the pause even if threading failed. Inspect diagnostics.sequential, entry_history and the debug views. No release or traversal.
+
+## Wrist retention replay
+
+Run `python3 dev_tools/run_fabric_entry.py --wrist-test "$slot"` with a roll milestone. Normal two-robot preparation ends at advance. Only the person's left-side robot receives commands thereafter. It advances its grasp toward a plane 14 cm past the estimated hand center (rough experimental proxy), settles, releases and waits one second after open intent. It then uses RearNecklineGrasp for front staging, visible collar candidate selection and a requested 18 cm lift, ending after the existing hold. A failed approach to the wrist or rejected release prevents the handoff. No visible collar candidate ends the probe without a lift.
+
+Compare before_release, after_release, collar_nav_retract, collar_lift and final debug views. Check diagnostics.wrist_test, achieved_lift_m and closure_error_m. A reached grasp position, a visible opening candidate and a commanded lift cannot certify wrist retention or a collar grasp. The final checkpoint is for development only.
