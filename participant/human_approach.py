@@ -13,6 +13,7 @@ from formation_turn import (FormationTurn, footprint, blocked_centers,
                             reachable, simplify, rotated_boxes)
 from human_localization import localize
 from hand_localization import OnlineHands
+from human_memory import agrees as shift_compatible_pose
 from pickup_policy import cloud
 from approach_mapping import shaded_fabric_mask, ClearingObstacleMemory
 
@@ -164,6 +165,9 @@ class HumanApproach(FormationTurn):
             if self.track_hands:
                 self.hands.head=np.array(selected["head_proxy_world_m"],float)
                 self.hands.forward=np.array(selected["forward_xy"],float)
+                if ref is not None and shift_compatible_pose(self.hands.head, self.hands.forward,
+                        np.asarray(ref["head_proxy_world_m"],float), np.asarray(ref["forward_xy"],float)):
+                    self.hands.seed_early(ref.get("early_hand_proposals", []))
         else:
             selected=live if not r["geometry_hold"] and len(candidates)==1 else None
         if self.track_hands and self.total % 40 == 0:
