@@ -17,7 +17,7 @@ def restore_original_reference(slot, d, params):
         p = final["base_pose_world"][side,:3].astype(float)
     release = p - np.asarray(d["side_offset_m"],float) @ np.asarray(d["hand_frame_world"],float)
     if not np.isfinite(np.r_[fingers,release,d["old_side_grip_m"]]).all():
-        parser.error("Invalid saved public release reference")
+        raise ValueError("Invalid saved public release reference")
     params.update(previous_closed_fingers=fingers.tolist(),
                   previous_side_grip=d["old_side_grip_m"],
                   previous_release_base=release.tolist())
