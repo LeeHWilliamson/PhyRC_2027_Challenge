@@ -72,9 +72,67 @@ class TestRightEntry(unittest.TestCase):
         self.assertFalse(c(obs).any())
         self.assertEqual(c.target_z, 1.2)
 
+    def test_one_off_lift_veto(self):
+        for f in (0, 1):
+            c, obs, grips = self.setup_probe(f)
+            c.status(obs)
+            # A small remaining gap makes the original command slower than
+            # the reduced cap already. The retry should still halve it.
+            grips[f, 2] = c.goal - .012
+            frames = []
+            c.refresh = lambda o: frames.append(c.total)
+            def sweep(o, a):
+                if a[f, 3] and c.total <= 18:
+                    c.last_collision = dict(step=c.total)
+                    return False
+                return True
+            c.sweep = sweep
+            for _ in range(20):
+                self.assertFalse(c(obs).any())
+            a = c(obs)
+            self.assertEqual(frames, list(range(1, 22)))
+            self.assertEqual(np.count_nonzero(a), 1)
+            self.assertAlmostEqual(a[f, 3]*1.54, .018)
+            event = c.result["lift_recovery"][0]
+            self.assertEqual(event["collision"]["step"], 1)
+            self.assertEqual(event["resumed_step"], 21)
+            c.reset()
+            self.assertFalse(c.slow_lift)
+            self.assertEqual(c.result["lift_recovery"], [])
+
+    def test_motion_resets_clear_frames(self):
+        c, obs, _ = self.setup_probe()
+        c.sweep = lambda o, a: c.total != 1 or not a.any()
+        for _ in range(3):
+            self.assertFalse(c(obs).any())
+        obs["controller_target"][0, 0] = .006
+        self.assertFalse(c(obs).any())
+        obs["controller_target"][0, 0] = 0.
+        for _ in range(2):
+            self.assertFalse(c(obs).any())
+        self.assertGreater(c(obs)[0, 3], 0.)
+
+    def test_coast_veto_is_terminal(self):
+        c, obs, _ = self.setup_probe()
+        c.sweep = lambda o, a: False
+        self.assertFalse(c(obs).any())
+        self.assertEqual(c.phase, "failure")
+        self.assertFalse(c.lift_paused)
+
+    def test_right_move_veto_is_terminal(self):
+        c, obs, _ = self.setup_probe(z=1.2)
+        c.sweep = lambda o, a: not a.any()
+        for _ in range(11):
+            self.assertFalse(c(obs).any())
+        self.assertEqual(c.phase, "failure")
+        self.assertFalse(c.lift_paused)
+
     def test_blocked(self):
         c, obs, _ = self.setup_probe()
         c.sweep = lambda o, a: not a.any()
+        for _ in range(30):
+            self.assertFalse(c(obs).any())
+            self.assertEqual(c.status(obs), "running")
         self.assertFalse(c(obs).any())
         self.assertEqual(c.phase, "failure")
 
