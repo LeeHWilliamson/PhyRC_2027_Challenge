@@ -78,6 +78,27 @@ class OnlineHands:
     def __init__(self):
         self.head = self.forward = None
         self.frames = {}
+        self.early_frames = {}
+
+    def seed_early(self, rows):
+        """Import same-episode public proposals, reclassifying in G7's reference."""
+        if self.head is None or self.forward is None:
+            return
+        f = self.forward / np.linalg.norm(self.forward)
+        side = np.array([-f[1], f[0]])
+        for row in rows:
+            accepted = []
+            for p in row["proposals"]:
+                q = np.asarray(p["center_world_m"], float)
+                d = q[:2] - self.head[:2]
+                longitudinal, lateral = float(d @ f), float(d @ side)
+                if not (.20 < longitudinal < .90 and .045 < abs(lateral) < .55
+                        and self.head[2]-.35 < q[2] < self.head[2]+.25):
+                    continue
+                accepted.append(dict(p, side=1 if lateral > 0 else -1,
+                                     forward_m=longitudinal, lateral_m=lateral))
+            # Negative IDs cannot collide with approach-local frame ticks.
+            self.early_frames[-1-int(row["tick"])] = accepted
 
     def observe(self, tick, result):
         if tick in self.frames or result["geometry_hold"]:
@@ -101,7 +122,20 @@ class OnlineHands:
                              for p in proposals]
 
     def report(self):
+        # Preserve the established fresh-only path if it already passes.
         result = fuse_proposals(self.frames.items())
+        source = "current"
+        if result["status"] != "provisional" and self.early_frames:
+            fused = fuse_proposals(list(self.early_frames.items()) + list(self.frames.items()))
+            for hand in fused["hands"]:
+                hand["fresh_frames"] = sum(t >= 0 for t in hand["frame_ids"])
+                hand["early_frames"] = sum(t < 0 for t in hand["frame_ids"])
+            if (fused["status"] == "provisional" and
+                    all(h["fresh_frames"] >= 1 for h in fused["hands"])):
+                result = fused
+                source = "combined"
+        result["source"] = source
+        result["early_frame_count"] = len(self.early_frames)
         result["frame_count"] = len(self.frames)
         if self.head is not None:
             result.update(head_proxy_world_m=self.head.tolist(),
