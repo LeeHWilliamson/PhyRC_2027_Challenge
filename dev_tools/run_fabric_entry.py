@@ -13,6 +13,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("slot", type=Path)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--hand-coverage", action="store_true", help="Record temporal circumferential evidence")
     parser.add_argument("--forearm", action="store_true",
                         help="Target 30 cm past hand center and observe for 3 s after opening")
     mode = parser.add_mutually_exclusive_group()
@@ -60,7 +61,8 @@ def main():
                     "--slot", str(Path("/output") / rel), "--output", "/" + str(folder),
                     "--params", json.dumps(params, separators=(",", ":")),
                     "--steps", "3600" if args.wrist_test else "1600", "--repeats", "1", "--settle-steps", "0",
-                    "--debug-views", "--log-every", "10", "--save-failure"],
+                    "--debug-views", "--log-every", "10", "--save-failure"] +
+                   (["--hand-coverage"] if args.hand_coverage else []),
                    cwd=ROOT, check=True)
     trial = ROOT / folder / "trial_0000"
     report = json.loads((trial / "report.json").read_text())
