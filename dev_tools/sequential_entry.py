@@ -39,6 +39,9 @@ class SequentialEntry:
         else:
             d = self.right.diagnostics(obs)
             d["wrist_events"] = self.wrist.events
+        d["insertion_contact"] = {k: v for k, v in self.wrist.advance.result.items()
+                                  if k in ("distal_sample_count", "distal_samples",
+                                           "last_distal_sample", "blocked_motion")}
         d["sequence_phase"] = self.phase
         return d
 

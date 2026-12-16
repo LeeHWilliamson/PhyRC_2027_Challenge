@@ -2,11 +2,12 @@
 import numpy as np
 
 from bilateral_insertion import BilateralInsertion
+from probe_contact import ProbeContact
 from controller import bounded_position
 from geometry import rotation_wxyz
 
 
-class RightEntry(BilateralInsertion):
+class RightEntry(ProbeContact, BilateralInsertion):
     def __init__(self, params):
         self.front = int(params["collar_robot"])
         if self.front not in (0, 1):
@@ -91,7 +92,7 @@ class RightEntry(BilateralInsertion):
         if not self.sweep(obs, a):
             self.fail("Paired advance command veto")
             return np.zeros_like(a)
-        return a
+        return self.monitor_progress(obs, a)
 
     def next_increment(self, start, lifting):
         self.pause_ticks = 0
@@ -205,7 +206,7 @@ class RightEntry(BilateralInsertion):
             else:
                 self.change("observe")
             return zero
-        return a
+        return self.monitor_progress(obs, a)
 
 
 def make_controller(params):

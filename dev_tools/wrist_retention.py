@@ -2,12 +2,13 @@
 import numpy as np
 
 from bilateral_insertion import BilateralInsertion
+from probe_contact import ProbeContact
 from geometry import rotation_wxyz
 from contact_tolerant_insertion import ContactTolerantInsertion
 from rear_neckline_grasp import RearNecklineGrasp
 
 
-class WristAdvance(ContactTolerantInsertion):
+class WristAdvance(ProbeContact, ContactTolerantInsertion):
     # Experimental distance along the public hand-frame forward axis.
     def __init__(self, params):
         self.past_center = .30 if params.get("forearm_test") else .14
@@ -280,6 +281,9 @@ class WristRetention:
         a = BilateralInsertion.base_commands(c, obs, goal, cap)
         if not c.sweep(obs, a):
             return self.partner_hold("command", c.last_collision)
+        a = c.monitor_progress(obs, a)
+        if c.phase == "failure":
+            return self.stop(c.result["reason"])
         return a
 
     def __call__(self, obs):
@@ -309,6 +313,8 @@ class WristRetention:
                 self.change("before_release", depth_m=c.depth(obs), hands=c.entry_sample(obs))
                 return zero
             a = c(obs)
+            if c.phase == "advance":
+                a = c.monitor_progress(obs, a)
             if c.phase == "failure":
                 return self.stop(c.result.get("reason", "Advance vetoed"))
             if c.phase != "advance":
