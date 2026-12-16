@@ -7,12 +7,15 @@ from geometry import rotation_wxyz, yaw_from_pose
 from occupancy_nav import Grid
 from approach_mapping import shaded_fabric_mask
 from insertion_alignment import frame
+from formation_turn import footprint
 
 
 class LowerSideGrip(SideRegrasp):
     def __call__(self, obs):
         if self.phase == "init" and self.cal.get("resume_lower"):
             self.initialize(obs)
+        if self.phase in ("reposition_side","reposition_settle"):
+            return self.reposition_step(obs)
         return super().__call__(obs)
 
     def initialize(self, obs):
@@ -68,7 +71,103 @@ class LowerSideGrip(SideRegrasp):
             self.fail("Restored side wrist is not level")
             return
         self.transferring = True
-        self.change("select_patch")
+        if self.cal.get("reposition_lower"):
+            offset = float((self.pose0[self.right,:3]-self.side_start) @ self.R[1])
+            # Keep the original release-relative forward planning limit.
+            self.reposition_goal = min(.08, .10-offset)
+            if self.reposition_goal < .015:
+                self.fail("Insufficient room for side reposition")
+                return
+            self.result["reposition_goal_m"] = float(self.reposition_goal)
+            self.change("reposition_side")
+        else:
+            self.change("select_patch")
+
+    def reposition_step(self, obs):
+        a = np.zeros((2,9),np.float32)
+        self.total += 1
+        self.n += 1
+        i = self.right
+        p = np.asarray(obs["base_pose_world"],float)
+        v = np.asarray(obs["base_twist_world"],float)
+        closed = np.asarray(obs["gripper_close_command"],bool).reshape(2)
+        grips, _, counts = self.measure(obs)
+        if not closed[self.front] or closed[i] or not np.isfinite(np.r_[p.ravel(),v.ravel(),grips.ravel()]).all():
+            self.fail("Invalid reposition state")
+            return a
+        if counts[self.front] < 8:
+            self.fail("Collar cloth evidence lost during reposition")
+            return a
+        self.refresh(obs)
+        offset = (p[i,:3]-self.side_start) @ self.R.T
+        progress = float((p[i,:3]-self.pose0[i,:3]) @ self.R[1])
+        self.result.update(side_offset_m=offset.tolist(),reposition_progress_m=progress,
+                           side_grip_m=grips[i].tolist())
+        if (self.mask.runtime_hold or offset[0] > .20 or offset[1] > .12
+            or (p[i,:3]-self.origin) @ self.R[0] >= min(self.hl[:,0])-.22
+            or np.linalg.norm(p[self.front,:2]-self.pose0[self.front,:2]) > .02
+            or abs(grips[self.front,2]-self.m0[self.front,2]) > .012
+            or self.n > 160):
+            self.fail("Reposition geometry or travel limit")
+            return a
+        coast = a.copy()
+        for j in (0,1):
+            coast[j,:2] = (rotation_wxyz(p[j,3:]).T @ v[j,:3])[:2]/.616
+            coast[j,2] = v[j,5]/2.86
+        if not self.sweep(obs,coast):
+            self.fail("Reposition measured motion veto")
+            return a
+        if self.phase == "reposition_settle":
+            still = np.max(np.linalg.norm(v[:,:2],axis=1)) < .015 and np.max(abs(v[:,5])) < .03
+            if not self.sweep(obs,a):
+                self.fail("Unsafe reposition endpoint")
+            elif self.stable.update(still):
+                self.change("select_patch")
+            return a
+        gap = self.reposition_goal-progress
+        if gap <= .003:
+            self.change("reposition_settle")
+            return a
+        a[i,:2] = (rotation_wxyz(p[i,3:]).T @ self.R[1])[:2]*min(.02,4.*gap)/.616
+        if not self.sweep(obs,a):
+            self.fail("Reposition command veto")
+            return np.zeros_like(a)
+        return self.monitor_progress(obs,a)
+
+    def separated(self, obs, grips, target, extension, shift):
+        # Identical conservative test to SideRegrasp, with component attribution.
+        i = self.right
+        future = dict(obs)
+        q = future["joint_position"] = np.array(obs["joint_position"],float)
+        p = future["base_pose_world"] = np.array(obs["base_pose_world"],float)
+        p[i,:2] += shift @ self.R[:2,:2]
+        q[i,4:8] += extension/4
+        drop = target[2]-grips[i,2]
+        fingers = q[i,11:13].copy()
+        support = footprint(self.physical,obs)[self.front]
+        lo = np.array([v.min(0) for _,v in support])
+        hi = np.array([v.max(0) for _,v in support])
+        for fraction in (0.,.5,1.):
+            q[i,11:13] = fingers+fraction*(self.q0[i,11:13]-fingers)
+            for name,v in footprint(self.physical,future)[i]:
+                low,high = v.min(0),v.max(0)
+                low[2] += min(0.,drop)
+                high[2] += max(0.,drop)
+                hits = np.flatnonzero(np.all(hi+.012>=low,1)&np.all(high+.012>=lo,1))
+                if len(hits):
+                    counts = self.result.setdefault("overlap_components",{})
+                    for j in hits:
+                        key = name+" / "+support[j][0]
+                        counts[key] = counts.get(key,0)+1
+                    samples = self.result.setdefault("overlap_examples",[])
+                    if len(samples)<20:
+                        samples.append(dict(step=self.total,side_component=name,
+                            support_components=[support[j][0] for j in hits],
+                            target_world_m=target.tolist(),drop_m=float(drop),
+                            finger_fraction=fraction,side_box=[low.tolist(),high.tolist()],
+                            support_boxes=[[lo[j].tolist(),hi[j].tolist()] for j in hits]))
+                    return False
+        return True
 
     def select(self, obs, grips, refine=False):
         pts, src = self.fabric(obs)
