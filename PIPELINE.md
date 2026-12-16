@@ -125,3 +125,9 @@ Rank observed upper blue or gold RGB-D patches using centrality, local surface o
 ### Coordinated shoulder feed
 
 Use --feed with the completed side regrasp slot and matching report. Both robots translate along the same observed hand-frame direction with unchanged grip, lift and wrist targets. Match incremental progress so neither grasp is deliberately pulled past the other. Stop on reversal of their measured longitudinal order. Advance at up to 2 cm/s through 5 cm and hold for one second for visual comparison. Once settled, automatically continue at up to 3 cm/s through 10 cm and stop near 15 cm total, capped 18 cm short of the estimated head plane. This buffer is a geometric estimate. The controller cannot certify retained fabric. No head pass, release, or independent side pull.
+
+### Left wrist recovery
+
+V14 applies only to sequential_entry from roll. Run `python3 dev_tools/run_dressing_probes.py --seeds 49 52`. Freeze the public hand fit at startup. Independently sample the same public RGB-D sectors as the passive logger. Before opening, require three consistent votes among the last five without a contradictory vote. Top and bottom fabric in the same hand or 5 cm wrist section permits release but does not prove threading. A directional miss requires sampled free space in the missing central sector at both sections, no fabric on that side and fabric on the opposite side.
+
+Keep both grips closed. Once per run, ambiguous evidence allows a 1 cm left lift and fresh observations. For a directional miss translate both grips back until the left grip is approximately 8 cm ahead of the hand plane, adjust the left lift by 4 cm toward the missing side and return both to the measured release XY positions. These are experimental offsets. Reassess from fresh samples. Unresolved cases end at wrist_hold_unverified with partial_motion, excluded from traversal. Inspect entry_checks, hand_coverage.jsonl and views. No change to submission policy.
