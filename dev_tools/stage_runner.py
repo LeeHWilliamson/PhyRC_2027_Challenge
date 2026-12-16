@@ -109,6 +109,10 @@ def trial(env, module, params, args, folder, index):
     obs = None
     views = None
     cloth_load = None
+    coverage = None
+    coverage_last_phase = None
+    coverage_count = 0
+    coverage_errors = []
     try:
         obs, reset_info = env.reset(seed=getattr(args, "seed", 0))
         report["reset_settling"] = reset_info.get("reset_settling")
@@ -175,6 +179,25 @@ def trial(env, module, params, args, folder, index):
                     safe_phase = "".join(c if c.isalnum() or c in "_-" else "_" for c in phase)[:60]
                     capture_debug(f"{steps:04d}_{safe_phase}")
                 last_phase = phase
+                if getattr(args,"hand_coverage",False) and (steps%10==0 or phase!=coverage_last_phase or status!="running"):
+                    coverage_last_phase=phase
+                    # Diagnostic observer only. Never pass its outputs to a controller.
+                    try:
+                        cp=getattr(controller,"params",{})
+                        ref=cp.get("hand_reference") or params.get("hand_reference")
+                        if ref and ref.get("status")=="provisional":
+                            if coverage is None:
+                                from hand_coverage import HandCoverage
+                                coverage=HandCoverage({**params,**cp})
+                            sample=coverage.sample(obs,ref)
+                            sample.update(step=steps,phase=phase,sim_time_s=float(obs["simulation_time_s"]),
+                                          closed=np.asarray(obs["gripper_close_command"],bool).reshape(2).tolist())
+                            with (folder/"hand_coverage.jsonl").open("a") as stream:
+                                stream.write(json.dumps(sample,allow_nan=False)+"\n")
+                            coverage_count+=1
+                    except Exception as exc:
+                        if len(coverage_errors)<10:
+                            coverage_errors.append(dict(step=steps,error=repr(exc)))
                 if steps % args.log_every == 0 or status != "running":
                     row = {"step": steps, "status": status,
                            "elapsed_sim_s": float(obs["simulation_time_s"]) - initial_t,
@@ -273,6 +296,9 @@ def trial(env, module, params, args, folder, index):
             report["cloth_load_private"] = cloth_load.close()
         if views is not None:
             views.close()
+        if getattr(args,"hand_coverage",False):
+            report["hand_coverage"]=dict(samples=coverage_count,file="hand_coverage.jsonl" if coverage_count else None,
+                                        errors=coverage_errors)
         report["wall_s"] = time.perf_counter() - started
         write_json(folder / "report.json", report)
         print("[experiment]", json.dumps(report, allow_nan=False), flush=True)
@@ -300,6 +326,7 @@ def main():
                    help="Development reset settling at 60 Hz; minimum 60, default 90")
     p.add_argument("--cloth-load-diagnostics", action="store_true", help="Private human-only native control-tick strain/compliance trace; never policy input")
     p.add_argument("--contact-diagnostics", action="store_true", help="Save synchronized public RGB-D and geometric overlays at grasp transitions")
+    p.add_argument("--hand-coverage", action="store_true", help="Passive public RGB-D hand/forearm circumferential diagnostics")
     p.add_argument("--debug-views", action="store_true", help="Human-only external camera PNGs at phase transitions and endpoints")
     p.add_argument("--debug-robot", type=int, choices=(0,1), default=None, help="Override automatic camera tracking robot selection")
     p.add_argument("--debug-size", type=int, choices=(256,512,768), default=512)
