@@ -27,21 +27,36 @@ class ContactTolerantInsertion(ClearanceInsertion):
         super().initialize(obs)
         self.result["preparation_strategy"]="best-effort physical clearance; simulated hand contact advisory"
 
-    def advisory_hand_hit(self,i,name,j,dt,prospective):
-        # Only distal links, only in the simulated insertion corridor, only
-        # localized skin-like returns. Other collisions remain hard blockers.
-        if self.phase not in ("clearance_plan","clearance_move","advance"): return False
-        if name not in DISTAL or not self.hand_envelopes: return False
+    def hand_advisory_evidence(self,i,name,j):
+        # Report the exact predicates used by the existing advisory policy.
         rgb=self.memory_rows[j].get("rgb")
-        if rgb is None: return False
-        r,g,b=map(float,rgb[:3])
-        if not (r>85 and r-g>4 and r-b>5 and abs(g-b)<35): return False
-        side=int(np.flatnonzero(self.side_order==i)[0])
-        center=np.asarray(self.hand_envelopes[side]["center_world_m"])
+        checks=dict(phase=self.phase in ("clearance_plan","clearance_move","advance"),
+                    distal=name in DISTAL, envelopes=bool(self.hand_envelopes),
+                    rgb_present=rgb is not None)
+        out=dict(phase=self.phase,checks=checks)
+        if rgb is not None:
+            r,g,b=map(float,rgb[:3])
+            checks.update(red=r>85,red_green=r-g>4,red_blue=r-b>5,
+                          green_blue=abs(g-b)<35)
+        if self.hand_envelopes:
+            side=int(np.flatnonzero(self.side_order==i)[0])
+            envelope=self.hand_envelopes[side]
+            d=(self.points[j]-np.asarray(envelope["center_world_m"]))@self.R.T
+            limits=np.array([envelope["lateral_radius_m"]+.025,.09,.075])
+            checks.update(zip(("lateral","longitudinal","vertical"),
+                              (abs(d)<=limits).tolist()))
+            out.update(side_index=side,hand_envelope=envelope,
+                       delta_local_m=d.tolist(),limits_m=limits.tolist(),
+                       excess_m=np.maximum(abs(d)-limits,0.).tolist())
+        out["rejected_by"]=[k for k,v in checks.items() if not v]
+        out["allowed"]=not out["rejected_by"]
+        return out
+
+    def advisory_hand_hit(self,i,name,j,dt,prospective):
+        # Same predicates and thresholds as before; diagnostics only.
+        if not self.hand_advisory_evidence(i,name,j)["allowed"]: return False
+        rgb=self.memory_rows[j].get("rgb")
         point=self.points[j]
-        d=(point-center)@self.R.T
-        if abs(d[0])>self.hand_envelopes[side]["lateral_radius_m"]+.025 or abs(d[1])>.09 or abs(d[2])>.075:
-            return False
         key=(self.total,i,name,tuple(self.sources[j]),prospective)
         if key not in self.hand_advisory_keys:
             self.hand_advisory_keys.add(key)
